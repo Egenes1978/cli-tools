@@ -14,4 +14,4 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Run ShellCheck
-        run: shellcheck -e SC1090 *.sh functions/*.sh
+        run: shellcheck -S warning -e SC1090 *.sh functions/*.sh

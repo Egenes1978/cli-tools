@@ -11,26 +11,24 @@ up() {
         return 0
     fi
 
-    # Default: move up 1 level if no argument is provided
     if [[ -z "$1" ]]; then
         cd .. || return 1
         return 0
     fi
 
-    # Case 1: Positive integer provided (e.g., up 3)
     if [[ "$1" =~ ^[0-9]+$ ]]; then
-        if [[ "$1" -eq 0 ]]; then
+        local count="$1"
+        if [[ "$count" -eq 0 ]]; then
             return 0
         fi
         local target=""
-        for ((i=0; i < 1; i++)); do
+        for ((i=0; i<count; i++)); do
             target+="../"
         done
         cd "$target" || return 1
         return 0
     fi
 
-    # Case 2: Parent directory name provided (e.g., up cli-tools)
     local current="$PWD"
     while [[ "$current" != "/" && -n "$current" ]]; do
         current="$(dirname "$current")"
