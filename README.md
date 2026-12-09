@@ -14,3 +14,6 @@ A lightweight collection of practical Bash functions and CLI utilities for daily
 
 ### path
 Resolves the absolute path of files, directories, or installed commands in a single step.
+
+### up
+Navigate upward in the directory tree by level count (`up 3`) or by jumping directly to a named ancestor directory (`up projects`).
