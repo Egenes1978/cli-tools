@@ -17,3 +17,6 @@ Resolves the absolute path of files, directories, or installed commands in a sin
 
 ### up
 Navigate upward in the directory tree by level count (`up 3`) or by jumping directly to a named ancestor directory (`up projects`).
+
+### uninstall
+Safely disable a specific tool (`uninstall "up"`), restore it (`uninstall --restore "up"`), or remove the entire toolkit (`uninstall --all`) with interactive confirmation.
