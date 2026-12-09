@@ -1,5 +1,6 @@
 # cli-tools
 
+![ShellCheck](https://github.com/Egenes1978/cli-tools/actions/workflows/lint.yml/badge.svg)
 ![Shell](https://img.shields.io/badge/Shell-Bash-4EAA25?logo=gnu-bash&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?logo=linux&logoColor=black)
