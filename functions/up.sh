@@ -23,7 +23,7 @@ up() {
             return 0
         fi
         local target=""
-        for ((i=0; i<$1; i++)); do
+        for ((i=0; i < 1; i++)); do
             target+="../"
         done
         cd "$target" || return 1
