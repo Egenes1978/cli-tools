@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""
+hasher - Gelismis Otomatik Hash Tanima ve Kirma Araci (hashcat tabanli)
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+__version__ = "1.0.0"
+
+# --- Dinamik Yapilandirma ---
+WORDLIST_DIR = os.environ.get("HASHER_WORDLIST_DIR", os.path.expanduser("~/wordlists"))
+DEFAULT_WORDLIST_NAME = os.environ.get("HASHER_DEFAULT_WORDLIST", "rockyou.txt")
+CONFIG_DIR = os.environ.get("HASHER_CONFIG_DIR", os.path.expanduser("~/.hasher"))
+POTFILE = os.path.join(CONFIG_DIR, "hasher.pot")
+
+RULE_SEARCH_DIRS = [
+    os.path.join(CONFIG_DIR, "rules"),
+    "/usr/share/hashcat/rules",
+    "/usr/local/share/hashcat/rules",
+    "/opt/hashcat/rules",
+]
+
+# hashcat --identify modlari numara sirasina gore dondurur.
+# En yaygin modlarin once denenmesi icin oncelik listesi:
+PRIORITY_MODES = [
+    0,      # MD5
+    1000,   # NTLM
+    100,    # SHA1
+    1400,   # SHA2-256
+    1700,   # SHA2-512
+    10,     # md5($pass.$salt)
+    20,     # md5($salt.$pass)
+    50,     # HMAC-MD5 (key = $pass)
+    60,     # HMAC-MD5 (key = $salt)
+    110,    # sha1($pass.$salt)
+    120,    # sha1($salt.$pass)
+    150,    # HMAC-SHA1 (key = $pass)
+    160,    # HMAC-SHA1 (key = $salt)
+    1410,   # sha256($pass.$salt)
+    1420,   # sha256($salt.$pass)
+    1450,   # HMAC-SHA256 (key = $pass)
+    1460,   # HMAC-SHA256 (key = $salt)
+    1710,   # sha512($pass.$salt)
+    1720,   # sha512($salt.$pass)
+    3200,   # bcrypt
+    1800,   # sha512crypt ($6$)
+    500,    # md5crypt ($1$)
+    7400,   # sha256crypt ($5$)
+    400,    # phpass / WordPress ($P$ / $H$)
+    300,    # MySQL4.1/MySQL5
+    2611,   # vBulletin < v3.8.5
+    2811,   # MyBB 1.2+ / IPB2+
+    5600,   # NetNTLMv2
+    13100,  # Kerberoast TGS-REP
+    18200,  # Kerberoast AS-REP
+    22000,  # WPA-PBKDF2-PMKID+EAPOL
+]
+
+MODULAR_PREFIXES = (
+    "$1$", "$2$", "$2a$", "$2b$", "$2x$", "$2y$",
+    "$5$", "$6$", "$7$", "$8$", "$9$",
+    "$argon2", "$P$", "$H$", "$y$", "$gy$",
+    "$md5$", "$sha1$", "pbkdf2_", "sha256$", "sha512$",
+    "scrypt:", "{SSHA", "{SHA", "{MD5"
+)
+
+SALTED_FALLBACK_BY_LEN = {
+    32: [
+        (10,   "md5($pass.$salt)",          "Raw Hash, Salted"),
+        (20,   "md5($salt.$pass)",          "Raw Hash, Salted"),
+        (50,   "HMAC-MD5 (key = $pass)",    "Raw Hash, Authenticated"),
+        (60,   "HMAC-MD5 (key = $salt)",    "Raw Hash, Authenticated"),
+        (30,   "md5(utf16le($pass).$salt)", "Raw Hash, Salted"),
+        (40,   "md5($salt.utf16le($pass))", "Raw Hash, Salted"),
+        (2611, "vBulletin < v3.8.5",        "Forums, CMS, E-Commerce"),
+        (2811, "MyBB 1.2+ / IPB2+",         "Forums, CMS, E-Commerce"),
+    ],
+    40: [
+        (110,  "sha1($pass.$salt)",         "Raw Hash, Salted"),
+        (120,  "sha1($salt.$pass)",         "Raw Hash, Salted"),
+        (150,  "HMAC-SHA1 (key = $pass)",   "Raw Hash, Authenticated"),
+        (160,  "HMAC-SHA1 (key = $salt)",   "Raw Hash, Authenticated"),
+        (130,  "sha1(utf16le($pass).$salt)","Raw Hash, Salted"),
+        (140,  "sha1($salt.utf16le($pass))","Raw Hash, Salted"),
+    ],
+    64: [
+        (1410, "sha256($pass.$salt)",       "Raw Hash, Salted"),
+        (1420, "sha256($salt.$pass)",       "Raw Hash, Salted"),
+        (1450, "HMAC-SHA256 (key = $pass)", "Raw Hash, Authenticated"),
+        (1460, "HMAC-SHA256 (key = $salt)", "Raw Hash, Authenticated"),
+        (1430, "sha256(utf16le($pass).$salt)", "Raw Hash, Salted"),
+        (1440, "sha256($salt.utf16le($pass))", "Raw Hash, Salted"),
+    ],
+    128: [
+        (1710, "sha512($pass.$salt)",       "Raw Hash, Salted"),
+        (1720, "sha512($salt.$pass)",       "Raw Hash, Salted"),
+        (1730, "sha512(utf16le($pass).$salt)", "Raw Hash, Salted"),
+        (1740, "sha512($salt.utf16le($pass))", "Raw Hash, Salted"),
+    ],
+}
+
+RAW_FALLBACK_MODES = [
+    (0,     "MD5",         "Raw Hash"),
+    (1000,  "NTLM",        "Operating System"),
+    (100,   "SHA1",        "Raw Hash"),
+    (1400,  "SHA2-256",    "Raw Hash"),
+    (1700,  "SHA2-512",    "Raw Hash"),
+    (500,   "md5crypt",    "Operating System"),
+    (1800,  "sha512crypt", "Operating System"),
+    (3200,  "bcrypt",      "Generic KDF"),
+]
+
+
+class C:
+    USE = sys.stdout.isatty()
+    RESET = "\033[0m" if USE else ""
+    BOLD = "\033[1m" if USE else ""
+    DIM = "\033[2m" if USE else ""
+    RED = "\033[91m" if USE else ""
+    GREEN = "\033[92m" if USE else ""
+    YELLOW = "\033[93m" if USE else ""
+    BLUE = "\033[94m" if USE else ""
+    CYAN = "\033[96m" if USE else ""
+
+
+def fail(msg, code=2):
+    print(f"{C.RED}[hata]{C.RESET} {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def check_hashcat():
+    if not shutil.which("hashcat"):
+        fail("hashcat sistemde bulunamadi. PATH icinde oldugundan emin olun.")
+
+
+def resolve_wordlist(arg_wordlist):
+    if not arg_wordlist:
+        path = os.path.join(WORDLIST_DIR, DEFAULT_WORDLIST_NAME)
+    elif os.path.isfile(arg_wordlist):
+        path = os.path.abspath(arg_wordlist)
+    else:
+        path = os.path.join(WORDLIST_DIR, arg_wordlist)
+
+    if not os.path.isfile(path):
+        fail(
+            f"Wordlist bulunamadi: {path}\n"
+            f"       Varsayilan dizini degistirmek icin HASHER_WORDLIST_DIR ortam degiskenini ayarlayabilirsiniz."
+        )
+    return path
+
+
+def resolve_rule(rule_arg):
+    if not rule_arg:
+        return None
+    if os.path.isfile(rule_arg):
+        return os.path.abspath(rule_arg)
+
+    target_name = "best64.rule" if rule_arg == "auto" else rule_arg
+    for base_dir in RULE_SEARCH_DIRS:
+        candidate = os.path.join(base_dir, target_name)
+        if os.path.isfile(candidate):
+            return candidate
+
+    fail(f"Rule dosyasi bulunamadi: {target_name}. Tam yol belirtin: -r /yol/dosya.rule")
+
+
+def analyze_hash_structure(hash_value):
+    """Hash'in salt icerip icermedigini ve ham uzunlugunu analiz eder."""
+    is_modular = hash_value.startswith(MODULAR_PREFIXES)
+    has_colon_salt = (not is_modular) and (":" in hash_value)
+
+    if has_colon_salt:
+        raw_part, salt_part = hash_value.split(":", 1)
+        is_hex = bool(re.fullmatch(r"[0-9a-fA-F]+", raw_part))
+        return {
+            "salted": True,
+            "salt_type": "hash:salt",
+            "raw_len": len(raw_part),
+            "salt_len": len(salt_part),
+            "is_hex": is_hex,
+        }
+
+    is_hex = bool(re.fullmatch(r"[0-9a-fA-F]+", hash_value))
+    return {
+        "salted": is_modular,
+        "salt_type": "modular" if is_modular else None,
+        "raw_len": len(hash_value),
+        "salt_len": 0,
+        "is_hex": is_hex,
+    }
+
+
+def sort_by_priority(modes):
+    priority_map = {m_id: idx for idx, m_id in enumerate(PRIORITY_MODES)}
+    return sorted(modes, key=lambda x: (priority_map.get(x[0], 9999), x[0]))
+
+
+def identify_hash(hash_value, info):
+    """hashcat --identify ile modlari bulur ve olasiliga gore siralar."""
+    try:
+        result = subprocess.run(
+            ["hashcat", "--identify", hash_value],
+            capture_output=True, text=True, timeout=20
+        )
+        output = result.stdout + "\n" + result.stderr
+    except subprocess.TimeoutExpired:
+        output = ""
+
+    modes = []
+    seen = set()
+    for line in output.splitlines():
+        m = re.match(r"^\s*(\d{1,6})\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$", line)
+        if m:
+            mode_id = int(m.group(1))
+            if mode_id not in seen:
+                seen.add(mode_id)
+                modes.append((mode_id, m.group(2).strip(), m.group(3).strip()))
+
+    if not modes and info["salt_type"] == "hash:salt" and info["is_hex"]:
+        modes = SALTED_FALLBACK_BY_LEN.get(info["raw_len"], [])
+
+    if not modes:
+        modes = RAW_FALLBACK_MODES
+
+    return sort_by_priority(modes)
+
+
+def check_potfile(hash_file, mode_id):
+    if not os.path.isfile(POTFILE):
+        return None
+    show = subprocess.run(
+        ["hashcat", "-m", str(mode_id), hash_file, "--show",
+         "--outfile-format", "2", "--quiet", "--potfile-path", POTFILE],
+        capture_output=True, text=True
+    )
+    if show.returncode == 0 and show.stdout.strip():
+        return show.stdout.splitlines()[0]
+    return None
+
+
+def try_crack(hash_value, mode_id, wordlist, rule_path=None, force=False):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".hash", delete=False) as f:
+        f.write(hash_value.strip() + "\n")
+        hash_file = f.name
+
+    try:
+        # 1. Once potfile icinde zaten kirilmis mi diye anlik kontrol et
+        cached = check_potfile(hash_file, mode_id)
+        if cached is not None:
+            return cached, True, None
+
+        # 2. Hashcat saldirisini baslat
+        cmd = [
+            "hashcat", "-m", str(mode_id), "-a", "0",
+            hash_file, wordlist,
+            "--potfile-path", POTFILE,
+            "--quiet"
+        ]
+        if rule_path:
+            cmd.extend(["-r", rule_path])
+        if force:
+            cmd.append("--force")
+
+        run = subprocess.run(cmd, capture_output=True, text=True)
+        combined_err = (run.stderr + "\n" + run.stdout).strip()
+
+        # Format uyumsuzluklarini sessizce atla (diger modlar denenecek)
+        ignore_phrases = (
+            "No hashes loaded",
+            "Token length exception",
+            "Separator unmatched",
+            "Salt-length exception",
+            "Signature unmatched",
+        )
+        if run.returncode not in (0, 1):
+            if any(p in combined_err for p in ignore_phrases) or run.returncode == 255:
+                return None, False, None
+            return None, False, combined_err or f"Bilinmeyen hashcat hatasi (kod {run.returncode})"
+
+        # 3. Kirildiysa sifreyi duz metin (--outfile-format 2) olarak cek
+        plain = check_potfile(hash_file, mode_id)
+        return plain, False, None
+    finally:
+        if os.path.exists(hash_file):
+            os.unlink(hash_file)
+
+
+def show_history():
+    if not os.path.isfile(POTFILE) or os.path.getsize(POTFILE) == 0:
+        print(f"{C.YELLOW}[*]{C.RESET} Henuz kirilmis hash gecmisi yok ({POTFILE}).")
+        return
+
+    print(f"{C.BOLD}{C.CYAN}=== Kirilan Hash Gecmisi ({POTFILE}) ==={C.RESET}\n")
+    with open(POTFILE, "r", encoding="utf-8", errors="replace") as f:
+        lines = [line.rstrip("\r\n") for line in f if line.strip()]
+
+    for idx, line in enumerate(lines, 1):
+        parts = line.rsplit(":", 1)
+        if len(parts) == 2:
+            h, pw = parts
+            print(f"  {C.DIM}{idx:>2}.{C.RESET} {h}  {C.GREEN}->{C.RESET}  {C.BOLD}{pw}{C.RESET}")
+        else:
+            print(f"  {C.DIM}{idx:>2}.{C.RESET} {line}")
+    print()
+
+
+def process_single_hash(hash_value, wordlist, args):
+    hash_value = hash_value.strip()
+    if not hash_value:
+        return False
+
+    if re.match(r"^[1256aby]\d{0,2}\$", hash_value) or len(hash_value) < 8:
+        print(f"{C.YELLOW}[uyari]{C.RESET} Hash icindeki '$' karakterleri terminal tarafindan silinmis olabilir.")
+        print(f"        Cift tirnak (\") yerine tek tirnak (') kullanin: hasher '<hash>'\n")
+
+    info = analyze_hash_structure(hash_value)
+
+    print(f"{C.CYAN}[*]{C.RESET} Hash     : {C.BOLD}{hash_value}{C.RESET}")
+    if info["salted"]:
+        if info["salt_type"] == "hash:salt":
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}Salted (hash:salt | Ham: {info['raw_len']} karakter, Salt: {info['salt_len']} karakter){C.RESET}")
+        else:
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}Salted (Kendinden Saltli / Modular Crypt){C.RESET}")
+
+    if args.mode is not None:
+        modes = [(args.mode, "Manuel Secilen Mod", "Custom")]
+    else:
+        modes = identify_hash(hash_value, info)
+
+    if args.identify_only:
+        print(f"\n{C.BOLD}[*] Olasi Hash Modlari ({len(modes)} adet):{C.RESET}")
+        for m_id, name, cat in modes:
+            print(f"  {C.GREEN}[{m_id:>5}]{C.RESET} {name:<28} {C.DIM}({cat}){C.RESET}")
+        return True
+
+    print(f"{C.CYAN}[*]{C.RESET} Wordlist : {wordlist}")
+    if args.rule_path:
+        print(f"{C.CYAN}[*]{C.RESET} Rule     : {args.rule_path}")
+    print(f"{C.CYAN}[*]{C.RESET} Modlar   : {len(modes)} olasi mod oncelik sirasina gore deneniyor...\n")
+
+    start_time = time.time()
+
+    for idx, (mode_id, name, category) in enumerate(modes, 1):
+        print(f"  {C.DIM}[{idx}/{len(modes)}]{C.RESET} Deneniyor: {C.BLUE}[{mode_id}]{C.RESET} {name} {C.DIM}({category}){C.RESET}")
+        plain, from_cache, fatal_err = try_crack(
+            hash_value, mode_id, wordlist,
+            rule_path=args.rule_path, force=args.force
+        )
+
+        if fatal_err:
+            print(f"\n{C.RED}[!] HASHCAT CALISMA HATASI:{C.RESET}\n{fatal_err}\n")
+            if "No devices" in fatal_err or "OpenCL" in fatal_err:
+                print(f"{C.YELLOW}[ipucu]{C.RESET} OpenCL/GPU surucusu eksik olabilir. '--force' parametresiyle CPU zorlamayi deneyin:")
+                print(f"        hasher --force '{hash_value}'")
+            return False
+
+        if plain is not None:
+            elapsed = time.time() - start_time
+            source_note = " (Potfile onbellegi)" if from_cache else f" ({elapsed:.2f} sn)"
+            print(f"\n{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM}{source_note}{C.RESET}")
+            print(f"    {C.BOLD}Mod   :{C.RESET} {mode_id} - {name}")
+            print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{plain}{C.RESET}\n")
+            return True
+
+    elapsed = time.time() - start_time
+    print(f"\n{C.RED}[-]{C.RESET} Eslesme bulunamadi ({elapsed:.2f} sn).")
+    if not args.rule_path:
+        print(f"    {C.DIM}Ipucu: Varyasyonlari denemek icin '-r' (rule) parametresini kullanabilirsiniz.{C.RESET}\n")
+    return False
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="hasher",
+        description="Otomatik hash tanima ve kirma araci (hashcat tabanli)",
+        formatter_class=argparse.RawTextHelpFormatter,
+        epilog=(
+            "Ornek kullanimlar:\n"
+            "  hasher 5f4dcc3b5aa765d61d8327deb882cf99\n"
+            "  hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme\n"
+            "  hasher '$2y$06$...'\n"
+            "  hasher 5f4dcc3b5aa765d61d8327deb882cf99 ozel_wordlist.txt\n"
+            "  hasher -r 5f4dcc3b5aa765d61d8327deb882cf99\n"
+            "  hasher -i 5f4dcc3b5aa765d61d8327deb882cf99\n"
+            "  hasher -f hash_listesi.txt\n"
+            "  hasher --history"
+        )
+    )
+    parser.add_argument("target", nargs="?", help="Kirilacak hash veya icinde hashler olan dosya yolu")
+    parser.add_argument("wordlist_pos", nargs="?", help="Opsiyonel wordlist adi veya yolu")
+    parser.add_argument("-w", "--wordlist", help="Kullanilacak wordlist dosyasi")
+    parser.add_argument("-m", "--mode", type=int, help="Hashcat mod numarasini manuel zorla (orn: 0, 160, 1000, 3200)")
+    parser.add_argument("-r", "--rules", nargs="?", const="auto", help="Rule dosyasi kullan (bos birakilirsa best64.rule arar)")
+    parser.add_argument("-i", "--identify-only", action="store_true", help="Kirmadan sadece hash turunu tespit et")
+    parser.add_argument("-f", "--file", action="store_true", help="Hedefi toplu hash dosyasi olarak oku")
+    parser.add_argument("--force", action="store_true", help="Hashcat uyarilarini yoksay (--force)")
+    parser.add_argument("--history", action="store_true", help="Daha once kirilan hash gecmisini goster")
+    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
+
+    args = parser.parse_args()
+
+    if args.history:
+        show_history()
+        sys.exit(0)
+
+    if not args.target:
+        parser.print_help()
+        sys.exit(1)
+
+    check_hashcat()
+    args.rule_path = resolve_rule(args.rules)
+
+    wordlist = None
+    if not args.identify_only:
+        wordlist = resolve_wordlist(args.wordlist or args.wordlist_pos)
+
+    if args.file or os.path.isfile(args.target):
+        if not os.path.isfile(args.target):
+            fail(f"Hash dosyasi bulunamadi: {args.target}")
+        with open(args.target, "r", encoding="utf-8", errors="replace") as f:
+            hashes = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+        print(f"{C.BOLD}[*] Toplu mod: {len(hashes)} hash islenecek.{C.RESET}\n")
+        cracked_count = 0
+        for h in hashes:
+            print("-" * 55)
+            if process_single_hash(h, wordlist, args):
+                cracked_count += 1
+        print("=" * 55)
+        print(f"{C.BOLD}Tamamlandi:{C.RESET} {cracked_count}/{len(hashes)} hash kirildi.")
+        sys.exit(0 if cracked_count > 0 else 1)
+
+    success = process_single_hash(args.target, wordlist, args)
+    sys.exit(0 if success else 1)
+
+
+if __name__ == "__main__":
+    main()

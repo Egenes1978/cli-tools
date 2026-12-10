@@ -31,6 +31,17 @@ Navigate upward in the directory tree by level count or by jumping directly to a
     up 3                  # Move up 3 directories
     up cli-tools          # Jump directly to the 'cli-tools' ancestor directory
 
+### `hasher`
+Automatic hash identification and cracking wrapper powered by `hashcat`. Detects raw hashes, `hash:salt` pairs, HMAC formats, and modular crypt strings (`$2y$`, `$6$`, etc.), testing candidate modes in priority order. Requires `hashcat` in `$PATH` and a wordlist (defaults to `~/wordlists/rockyou.txt`, configurable via `HASHER_WORDLIST_DIR`).
+
+    hasher 5f4dcc3b5aa765d61d8327deb882cf99                     # Auto-detect and crack raw hash
+    hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme # Crack salted hash (hash:salt)
+    hasher '$2y$06$...'                                       # Crack modular crypt hash
+    hasher -r 5f4dcc3b5aa765d61d8327deb882cf99                # Apply rule-based mutations (best64)
+    hasher -i 5f4dcc3b5aa765d61d8327deb882cf99                # Identify candidate hashcat modes only
+    hasher -f hashes.txt                                      # Batch-crack hashes from a file
+    hasher --history                                          # View previously cracked hashes
+
 ### `uninstall`
 Safely disable a specific tool, restore it later, or remove the entire toolkit from `~/.bashrc` with interactive confirmation.
 
@@ -41,7 +52,7 @@ Safely disable a specific tool, restore it later, or remove the entire toolkit f
 
 ## Adding New Tools
 
-Drop any new `.sh` function file into the `functions/` directory. It will be sourced automatically on your next shell session (or immediately after running `source ~/.bashrc`).
+Drop any new `.sh` function file into the `functions/` directory (or standalone executables into `bin/`). They will be loaded automatically on your next shell session (or immediately after running `source ~/.bashrc`).
 
 ## License
 
