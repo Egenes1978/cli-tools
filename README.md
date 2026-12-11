@@ -32,13 +32,14 @@ Navigate upward in the directory tree by level count or by jumping directly to a
     up cli-tools          # Jump directly to the 'cli-tools' ancestor directory
 
 ### `hasher`
-Automatic hash identification and cracking wrapper powered by `hashcat`. Detects raw hashes, `hash:salt` pairs, HMAC formats, and modular crypt strings (`$2y$`, `$6$`, etc.), testing candidate modes in priority order. Requires `hashcat` in `$PATH` and a wordlist (defaults to `~/wordlists/rockyou.txt`, configurable via `HASHER_WORDLIST_DIR`).
+Automatic hash identification and cracking wrapper powered by `hashcat` (`-O -w 3`). Detects raw hashes, `hash:salt` pairs, HMAC formats, and modular crypt strings (`$2y$`, `$6$`, etc.), and automatically extracts hashes from `/etc/shadow`, Windows SAM, or `user:hash` lines. Press `Enter` while cracking to view live completion percentage, speed, and ETA.
 
     hasher 5f4dcc3b5aa765d61d8327deb882cf99                     # Auto-detect and crack raw hash
     hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme # Crack salted hash (hash:salt)
-    hasher '$2y$06$...'                                       # Crack modular crypt hash
+    hasher 'root:$6$xyz...:19000:0:99999:7:::'                 # Auto-extract and crack from shadow line
+    hasher --format e5d8870e5bdd26602cab8dbe07a942c8669e56d6  # Inspect format and candidate modes only
+    hasher --set-wordlist ~/wordlists/seclists.txt            # Persistently change default wordlist
     hasher -r 5f4dcc3b5aa765d61d8327deb882cf99                # Apply rule-based mutations (best64)
-    hasher -i 5f4dcc3b5aa765d61d8327deb882cf99                # Identify candidate hashcat modes only
     hasher -f hashes.txt                                      # Batch-crack hashes from a file
     hasher --history                                          # View previously cracked hashes
 
