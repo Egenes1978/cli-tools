@@ -111,6 +111,59 @@ hasher --set-wordlist ~/wordlists/rockyou.txt                 # Persistently set
 
 > **Environment Variables:** `HASHER_WORDLIST_DIR` (default `~/wordlists`), `HASHER_DEFAULT_WORDLIST` (default `rockyou.txt`), and `HASHER_CONFIG_DIR` (default `~/.hasher`).
 
+### `peel` (`v1.5.4`)
+Zero-dependency automatic multi-layer encoding, classical cipher, image steganography, archive, and binary/PCAP decoder powered by a built-in English & Turkish language model. Automatically detects one-way cryptographic hashes (standalone or unwrapped from encoding layers) and prints ready-to-run `hasher` commands.
+
+#### Key Capabilities
+- **Multi-Layer BFS Solver:** Recursively peels nested encodings, compressions, and ciphers up to 8 layers deep (configurable up to 16 via `--max-depth`), including unwrapping encoded inner CTF flags.
+- **Encodings & Compression:** `Base64` (standard/URL-safe), `Base32`, `Base45`, `Base58`, `Base62`, `Base85/Ascii85`, `Base91`, `Hex`, `Binary`, `Decimal / Big-Decimal`, `Octal`, `A1Z26`, `URL`, `HTML entities`, `Unicode escapes`, `Quoted-Printable`, `UUencode`, `JWT` (auto-decodes nested claims), `Brainfuck`, `Morse`, `Bacon`, `Polybius`, `Tap Code`, `NATO Phonetic`, `Braille`, `Zero-width` & `Whitespace` stego, plus `Gzip`, `Zlib`, `Bzip2`, and `LZMA/XZ`.
+- **Keyless & Keyed Cipher Crackers:** Keyless auto-cracking for `Caesar / ROT13 / ROT18 / ROT47`, `Atbash`, `Reverse`, `Rail Fence`, `Affine`, `Single-Byte XOR`, `Repeating-Key XOR`, and `Vigenère`; explicit key support (`-k` or inline `text:key`) for `Vigenère`, `Beaufort`, `Autokey`, `XOR` (text/hex), `RC4`, `Rail Fence`, and `Caesar`.
+- **Image Steganography, Visual Stegsolve & Carving:** Inspects `PNG`, `JPEG`, `GIF`, `BMP`, `WebP`, `TIFF`, and `SVG` — extracts EXIF/XMP/IPTC/comments/custom chunks, repairs corrupted headers & tampered PNG IHDR heights, scans 1-bit & 2-bit LSB channels, generates Stegsolve bit-planes / auto-contrast / random colormaps / contact sheets (`-p`), carves trailing EOF data and embedded `ZIP`/`RAR4`/`RAR5`/`7z`/`PNG`/`JPEG`, and optionally invokes `steghide`, `outguess`, `zbarimg` (QR), and `tesseract` (OCR).
+- **Binary, PCAP & Archive Triage:** Extracts ASCII/UTF-16/Base64/Hex flags and embedded archives from `ELF`/`PE`/`Mach-O` binaries, decodes HTTP Basic Auth & payloads from `PCAP`/`PCAPNG` captures, and unpacks `ZIP`/`RAR`/`7z` archives with optional password or wordlist cracking.
+
+#### Usage Examples
+
+```bash
+# Strings, Files, Stdin & Clipboard
+peel 'U29tZSBlbmNvZGVkIHN0cmluZw=='            # Auto-detect and peel multi-layer encoding
+peel 'ciphertext:mysecretkey'                  # Decode using inline key syntax (text:key)
+peel -k mysecretkey ciphertext.txt             # Decode with explicit key (Vigenere/XOR/RC4/ZIP/steghide)
+peel -a                                        # Decode directly from system clipboard
+echo '68656c6c6f20776f726c64' | peel -q        # Quiet pipe mode (raw output only)
+peel                                           # Interactive multi-line paste mode
+
+# Image Steganography, Stegsolve & Forensics
+peel challenge.png                             # Full metadata, LSB, EOF carving & corruption repair scan
+peel -p challenge.png                          # Stegsolve mode: generate bit-planes & contact sheet
+peel -x challenge.jpg                          # Extract all carved/embedded files to ./peel_extracted
+peel -X ./loot challenge.png                   # Extract carved/embedded files to custom directory
+peel -w ~/wordlists/rockyou.txt stego.jpg      # Crack steghide / password-protected ZIP & RAR archives
+
+# Binary, PCAP & Automation
+peel capture.pcapng                            # Extract flags, HTTP Basic Auth & carved payloads
+peel --json challenge.png                      # Machine-readable JSON output
+peel -o decoded.txt encoded.txt                # Save decoded output to file
+```
+
+#### Flags Reference
+
+| Category | Flag | Description |
+| :--- | :--- | :--- |
+| **Input & Keys** | `-k, --key KEY` | Explicit key for Vigenère, Beaufort, Autokey, XOR, RC4, ZIP/RAR, or steghide |
+| | `-w, --wordlist PATH` | Wordlist for cracking steghide or password-protected ZIP/RAR archives |
+| | `-f, --file PATH` | Explicitly read ciphertext, binary, archive, or image from a file |
+| | `-a, --clipboard` | Read input from clipboard (`wl-paste`, `xclip`, `xsel`, `pbpaste`, PowerShell) |
+| **Stego & Extraction** | `-p, --planes` | Stegsolve mode: generate visual bit-planes, auto-contrast, colormap & sheet |
+| | `-x, --extract` | Save all carved/embedded/repaired files to `./peel_extracted` |
+| | `-X, --extract-dir DIR` | Save all carved/embedded/repaired files to a custom directory |
+| **Output & Solver** | `-o, --output PATH` | Write decoded output to file |
+| | `-s INPUT OUT` | Save decoded output to file (legacy positional syntax) |
+| | `-q, --quiet` | Print decoded output only (suppress chain and status banners) |
+| | `--json` | Emit machine-readable JSON output |
+| | `--max-depth 1-16` | Maximum multi-layer decoding depth (default: `8`) |
+| | `--timeout SEC` | Solver timeout in seconds (default: `20`) |
+| | `-V, --version` | Display `peel` version |
+
 ### `uninstall`
 Safely disable a specific tool, restore it later, or remove the entire toolkit from `~/.bashrc` with interactive confirmation.
 
