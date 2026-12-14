@@ -2,54 +2,124 @@
 
 ![ShellCheck](https://github.com/Egenes1978/cli-tools/actions/workflows/lint.yml/badge.svg)
 ![Shell](https://img.shields.io/badge/Shell-Bash-4EAA25?logo=gnu-bash&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.8+-3776AB?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![Platform](https://img.shields.io/badge/Platform-Linux-FCC624?logo=linux&logoColor=black)
 
-A lightweight collection of modular Bash functions and CLI utilities built to streamline daily terminal workflows.
+A lightweight collection of modular Bash functions and CLI utilities built to streamline daily terminal and security workflows.
 
 ## Installation
 
-    git clone https://github.com/Egenes1978/cli-tools.git
-    cd cli-tools
-    chmod +x install.sh
-    ./install.sh
-    exec $SHELL
+```bash
+git clone https://github.com/Egenes1978/cli-tools.git
+cd cli-tools
+chmod +x install.sh
+./install.sh
+exec $SHELL
+```
 
 ## Tools
 
 ### `path`
 Resolves the absolute path of files, directories, or installed commands in a single step. Checks the current working directory first, falls back to `$PATH` binaries, and finally searches recursively under `$HOME`.
 
-    path                  # Print current working directory path
-    path john             # Resolve binary path -> /usr/sbin/john
-    path -d 8 report.pdf  # Search up to 8 levels deep under $HOME
+```bash
+path                  # Print current working directory path
+path john             # Resolve binary path -> /usr/sbin/john
+path -d 8 report.pdf  # Search up to 8 levels deep under $HOME
+```
 
 ### `up`
 Navigate upward in the directory tree by level count or by jumping directly to a named parent directory.
 
-    up                    # Move up 1 directory (cd ..)
-    up 3                  # Move up 3 directories
-    up cli-tools          # Jump directly to the 'cli-tools' ancestor directory
+```bash
+up                    # Move up 1 directory (cd ..)
+up 3                  # Move up 3 directories
+up cli-tools          # Jump directly to the 'cli-tools' ancestor directory
+```
 
-### `hasher`
-Automatic hash identification and cracking wrapper powered by `hashcat` (`-O -w 3`). Detects raw hashes, `hash:salt` pairs, HMAC formats, and modular crypt strings (`$2y$`, `$6$`, etc.), and automatically extracts hashes from `/etc/shadow`, Windows SAM, or `user:hash` lines. Press `Enter` while cracking to view live completion percentage, speed, and ETA.
+### `hasher` (`v11.0.0`)
+Smart hash identification, context-aware extraction, and multi-stage cracking tool combining an **instant in-memory Python pre-scan engine** with **`hashcat` (`-O -w 3`)** GPU/CPU acceleration. Press `Enter` during any Hashcat stage to view live completion percentage, speed, and ETA.
 
-    hasher 5f4dcc3b5aa765d61d8327deb882cf99                     # Auto-detect and crack raw hash
-    hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme # Crack salted hash (hash:salt)
-    hasher 'root:$6$xyz...:19000:0:99999:7:::'                 # Auto-extract and crack from shadow line
-    hasher --format e5d8870e5bdd26602cab8dbe07a942c8669e56d6  # Inspect format and candidate modes only
-    hasher --set-wordlist ~/wordlists/seclists.txt            # Persistently change default wordlist
-    hasher -r 5f4dcc3b5aa765d61d8327deb882cf99                # Apply rule-based mutations (best64)
-    hasher -f hashes.txt                                      # Batch-crack hashes from a file
-    hasher --history                                          # View previously cracked hashes
+#### Key Capabilities
+- **Instant Python Pre-Scan Engine:** Cracks common hashes, empty passwords, username-derived passwords (`jdoe` -> `Jdoe2026!`), small/partial masks (`<= 200K`), and context-hinted mutations in milliseconds before spawning Hashcat.
+- **Enterprise & CTF Format Support:** Raw hex (`MD5`, `MD4`, `NTLM`, `SHA1`, `SHA2-224/256/384/512`, `SHA3`, `BLAKE2`, `Keccak`, `RIPEMD-160`, `Whirlpool`), double hashes (`md5(md5)`, `sha1(sha1)`), salted (`hash:salt`, `salt:hash`, HMAC), **Kerberoast TGS-REP (`-m 13100`)**, **AS-REP Roast (`-m 18200`)**, **NetNTLMv1/v2 (`-m 5500/5600`)**, **JWT (`-m 16500`)**, **MySQL 4.1/5 (`-m 300`)**, **Django PBKDF2-SHA256 (`-m 10000`)**, **Apache `.htpasswd` APR1 (`-m 1600`)**, **LDAP `{SHA}`/`{SSHA}` (`-m 101/111`)**, and Linux modular crypt (`$1$`, `$5$`, `$6$`, `$2y$`, `$P$`).
+- **Smart Input Extractor:** Automatically extracts hashes from `/etc/shadow`, Windows SAM dumps, `.htpasswd`, `user:hash:salt`, **JSON**, **CSV**, **Markdown** (`hash`, **hash**), `0x`-prefixed hex, Base64-encoded digests, and multi-block CTF prompts.
+- **Context-Aware Autopilot:** Reads surrounding prompt text to prioritize algorithms, detect PIN/phone masks, scrape embedded URLs, build seed wordlists from quoted names, and trigger targeted mutations (`reverse`, `repeat`, `leet`, `case`, `border`, `combinator`).
+
+#### Usage Examples
+
+```bash
+# Basic & Smart Extraction
+hasher 5f4dcc3b5aa765d61d8327deb882cf99                       # Auto-detect and crack raw hash
+hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme     # Crack salted hash (hash:salt)
+hasher 'root:$6$xyz...:19000:0:99999:7:::'                    # Extract and crack from /etc/shadow
+hasher -p                                                     # Interactive paste mode (prompt + hints + hashes)
+cat dump.txt | hasher                                         # Pipe stdin (SAM, JSON, CSV, or mixed blocks)
+
+# Batch Processing & Reporting
+hasher -f hashes.txt -o cracked.txt --json report.json        # Batch crack and export TXT + JSON reports
+hasher --format e5d8870e5bdd26602cab8dbe07a942c8669e56d6      # Inspect format and candidate modes only
+hasher --history                                              # View previously cracked hashes
+
+# Targeted Attacks (Mask, Hybrid, Combinator, Mutations, Dynamic Wordlists)
+hasher --mask '2026-?d?d-?d?d' <hash>                         # Partial/full mask attack (-a 3)
+hasher --mask '?d?d?d?d?d?d' --increment --inc-min 4 <hash>   # Incremental brute-force (4-6 digits)
+hasher --hybrid '?d?d?s' <hash>                               # Hybrid wordlist + mask (-a 6)
+hasher --combine second.txt --sep '-' <hash>                  # Combinator attack with separator (-a 1)
+hasher -M leet,chained <hash>                                 # Built-in CTF mutation matrix
+hasher -r auto <hash>                                         # Apply Hashcat best64.rule
+hasher --seed 'john doe' <hash>                               # Generate permutations from target keywords
+hasher --scrape https://target.example <hash>                 # Build wordlist by scraping a webpage
+
+# Configuration
+hasher --set-wordlist ~/wordlists/rockyou.txt                 # Persistently set default wordlist
+```
+
+#### Flags Reference
+
+| Category | Flag | Description |
+| :--- | :--- | :--- |
+| **Wordlists & Sources** | `-w, --wordlist FILE` | Use a specific wordlist for this run |
+| | `--set-wordlist PATH` | Persistently change the default wordlist |
+| | `--seed WORDS` | Generate a dynamic wordlist from target names/keywords |
+| | `--scrape URL` | Scrape text from a webpage to build a temporary wordlist |
+| | `--min-len N` | Minimum word length for `--scrape` (default: `4`) |
+| **Attack Modes** | `-p, --paste` | Interactive multi-line paste mode for prompt + hash blocks |
+| | `--fast` | Disable autopilot mutations; run a straight wordlist pass only |
+| | `--deep` | Run full-wordlist mutations and deep secondary mode scans |
+| | `-M, --mutate [TYPES]` | Run specific mutations: `all`, `case`, `reverse`, `repeat`, `leet`, `chained`, `border`, `strip` |
+| | `-r, --rules RULE` | External Hashcat rule file (repeatable; `auto` = `best64.rule`) |
+| | `--mask MASK` | Mask/brute-force attack (`-a 3`) |
+| | `--hybrid MASK` | Hybrid Wordlist + Mask (`-a 6`) |
+| | `--hybrid-pre MASK` | Hybrid Mask + Wordlist (`-a 7`) |
+| | `--increment`, `--inc-min`, `--inc-max` | Enable incremental length range for mask/hybrid attacks |
+| | `--combine FILE`, `--sep CHAR` | Combinator attack (`-a 1`) with optional word separator |
+| **Detection & Output** | `-m, --mode ID` | Manually force a specific Hashcat mode ID |
+| | `-i, --identify-only, --format` | Identify hash structure and candidate modes without cracking |
+| | `--max-modes N` | Max candidate modes to test in stage 1 (default: `5`) |
+| | `--all-modes` | Unlock algorithm lock and test all candidate modes |
+| | `-f, --file` | Read hashes/context blocks from a file |
+| | `-o, --output FILE` | Write cracked `hash:password` pairs to a file |
+| | `--json FILE` | Export detailed cracking results to JSON |
+| **Runtime & Cache** | `--no-py-fast` | Bypass instant Python pre-scan engine; use Hashcat directly |
+| | `--no-cache` | Ignore potfile cache and perform a cold scan |
+| | `--no-opt` | Disable Hashcat `-O` (Optimized Kernel) |
+| | `--force` | Pass `--force` to Hashcat (ignore driver/OpenCL warnings) |
+| | `--history` | Show all previously cracked hashes from `~/.hasher/hasher.pot` |
+| | `-v, --version` | Display `hasher` version |
+
+> **Environment Variables:** `HASHER_WORDLIST_DIR` (default `~/wordlists`), `HASHER_DEFAULT_WORDLIST` (default `rockyou.txt`), and `HASHER_CONFIG_DIR` (default `~/.hasher`).
 
 ### `uninstall`
 Safely disable a specific tool, restore it later, or remove the entire toolkit from `~/.bashrc` with interactive confirmation.
 
-    uninstall                   # List all currently active tools
-    uninstall "up"              # Disable the 'up' command (with confirmation)
-    uninstall --restore "up"    # Re-enable a disabled command
-    uninstall --all             # Remove cli-tools integration from ~/.bashrc
+```bash
+uninstall                   # List all currently active tools
+uninstall "up"              # Disable the 'up' command (with confirmation)
+uninstall --restore "up"    # Re-enable a disabled command
+uninstall --all             # Remove cli-tools integration from ~/.bashrc
+```
 
 ## Adding New Tools
 
