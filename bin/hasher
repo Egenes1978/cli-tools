@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """
-hasher v2.0 - Gelismis Otomatik Hash Tanima ve Kirma Araci (hashcat tabanli)
+hasher v11.0 - Kurumsal Format (MySQL5/Django/APR1/LDAP/Kerberoast/NetNTLM),
+               JSON/CSV/Markdown Ayiklayici ve Anlik Python Mask+Mutasyon Motorlu Hash Kirma Araci
 """
 
 import argparse
+import base64
+import hashlib
+import hmac
+from html.parser import HTMLParser
+import itertools
 import json
 import os
 import pty
@@ -11,27 +17,176 @@ import re
 import select
 import shutil
 import signal
+import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.request
 
-__version__ = "2.0.0"
+__version__ = "11.0.0"
+
+try:
+    hashlib.new("md4", b"")
+    _MD4_NATIVE = True
+except Exception:
+    _MD4_NATIVE = False
+
+_UNPACK_16I = struct.Struct("<16I").unpack_from
+_PACK_4I = struct.Struct("<4I").pack
+_PACK_Q = struct.Struct("<Q").pack
+_WL_MEM_CACHE = {}
+
+_CRYPT64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+_CRYPT64_IDX = {ch: i for i, ch in enumerate(_CRYPT64)}
+
+
+def _md4_bytes(data) -> bytes:
+    """OpenSSL 3 sistemlerde md4 kapali olsa bile yuksek hizda calisan unrolled RFC 1320 MD4 cekirdegi."""
+    if _MD4_NATIVE:
+        return hashlib.new("md4", data).digest()
+
+    orig_len = len(data)
+    if orig_len < 56:
+        msg = bytes(data) + b"\x80" + (b"\x00" * (55 - orig_len)) + _PACK_Q(orig_len * 8)
+        msg_len = 64
+    else:
+        bmsg = bytearray(data)
+        bmsg.append(0x80)
+        rem = len(bmsg) % 64
+        pad = (56 - rem) if rem <= 56 else (120 - rem)
+        bmsg.extend(b"\x00" * pad)
+        bmsg.extend(_PACK_Q(orig_len * 8))
+        msg = bytes(bmsg)
+        msg_len = len(msg)
+
+    a0, b0, c0, d0 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476
+    M = 0xFFFFFFFF
+
+    for offset in range(0, msg_len, 64):
+        X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X10, X11, X12, X13, X14, X15 = _UNPACK_16I(msg, offset)
+        a, b, c, d = a0, b0, c0, d0
+
+        # Round 1
+        v = (a + (d ^ (b & (c ^ d))) + X0) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (c ^ (a & (b ^ c))) + X1) & M;  d = ((v << 7) & M) | (v >> 25)
+        v = (c + (b ^ (d & (a ^ b))) + X2) & M;  c = ((v << 11) & M) | (v >> 21)
+        v = (b + (a ^ (c & (d ^ a))) + X3) & M;  b = ((v << 19) & M) | (v >> 13)
+        v = (a + (d ^ (b & (c ^ d))) + X4) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (c ^ (a & (b ^ c))) + X5) & M;  d = ((v << 7) & M) | (v >> 25)
+        v = (c + (b ^ (d & (a ^ b))) + X6) & M;  c = ((v << 11) & M) | (v >> 21)
+        v = (b + (a ^ (c & (d ^ a))) + X7) & M;  b = ((v << 19) & M) | (v >> 13)
+        v = (a + (d ^ (b & (c ^ d))) + X8) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (c ^ (a & (b ^ c))) + X9) & M;  d = ((v << 7) & M) | (v >> 25)
+        v = (c + (b ^ (d & (a ^ b))) + X10) & M; c = ((v << 11) & M) | (v >> 21)
+        v = (b + (a ^ (c & (d ^ a))) + X11) & M; b = ((v << 19) & M) | (v >> 13)
+        v = (a + (d ^ (b & (c ^ d))) + X12) & M; a = ((v << 3) & M) | (v >> 29)
+        v = (d + (c ^ (a & (b ^ c))) + X13) & M; d = ((v << 7) & M) | (v >> 25)
+        v = (c + (b ^ (d & (a ^ b))) + X14) & M; c = ((v << 11) & M) | (v >> 21)
+        v = (b + (a ^ (c & (d ^ a))) + X15) & M; b = ((v << 19) & M) | (v >> 13)
+
+        # Round 2
+        v = (a + ((b & (c | d)) | (c & d)) + X0 + 0x5A827999) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + ((a & (b | c)) | (b & c)) + X4 + 0x5A827999) & M;  d = ((v << 5) & M) | (v >> 27)
+        v = (c + ((d & (a | b)) | (a & b)) + X8 + 0x5A827999) & M;  c = ((v << 9) & M) | (v >> 23)
+        v = (b + ((c & (d | a)) | (d & a)) + X12 + 0x5A827999) & M; b = ((v << 13) & M) | (v >> 19)
+        v = (a + ((b & (c | d)) | (c & d)) + X1 + 0x5A827999) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + ((a & (b | c)) | (b & c)) + X5 + 0x5A827999) & M;  d = ((v << 5) & M) | (v >> 27)
+        v = (c + ((d & (a | b)) | (a & b)) + X9 + 0x5A827999) & M;  c = ((v << 9) & M) | (v >> 23)
+        v = (b + ((c & (d | a)) | (d & a)) + X13 + 0x5A827999) & M; b = ((v << 13) & M) | (v >> 19)
+        v = (a + ((b & (c | d)) | (c & d)) + X2 + 0x5A827999) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + ((a & (b | c)) | (b & c)) + X6 + 0x5A827999) & M;  d = ((v << 5) & M) | (v >> 27)
+        v = (c + ((d & (a | b)) | (a & b)) + X10 + 0x5A827999) & M; c = ((v << 9) & M) | (v >> 23)
+        v = (b + ((c & (d | a)) | (d & a)) + X14 + 0x5A827999) & M; b = ((v << 13) & M) | (v >> 19)
+        v = (a + ((b & (c | d)) | (c & d)) + X3 + 0x5A827999) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + ((a & (b | c)) | (b & c)) + X7 + 0x5A827999) & M;  d = ((v << 5) & M) | (v >> 27)
+        v = (c + ((d & (a | b)) | (a & b)) + X11 + 0x5A827999) & M; c = ((v << 9) & M) | (v >> 23)
+        v = (b + ((c & (d | a)) | (d & a)) + X15 + 0x5A827999) & M; b = ((v << 13) & M) | (v >> 19)
+
+        # Round 3
+        v = (a + (b ^ c ^ d) + X0 + 0x6ED9EBA1) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (a ^ b ^ c) + X8 + 0x6ED9EBA1) & M;  d = ((v << 9) & M) | (v >> 23)
+        v = (c + (d ^ a ^ b) + X4 + 0x6ED9EBA1) & M;  c = ((v << 11) & M) | (v >> 21)
+        v = (b + (c ^ d ^ a) + X12 + 0x6ED9EBA1) & M; b = ((v << 15) & M) | (v >> 17)
+        v = (a + (b ^ c ^ d) + X2 + 0x6ED9EBA1) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (a ^ b ^ c) + X10 + 0x6ED9EBA1) & M; d = ((v << 9) & M) | (v >> 23)
+        v = (c + (d ^ a ^ b) + X6 + 0x6ED9EBA1) & M;  c = ((v << 11) & M) | (v >> 21)
+        v = (b + (c ^ d ^ a) + X14 + 0x6ED9EBA1) & M; b = ((v << 15) & M) | (v >> 17)
+        v = (a + (b ^ c ^ d) + X1 + 0x6ED9EBA1) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (a ^ b ^ c) + X9 + 0x6ED9EBA1) & M;  d = ((v << 9) & M) | (v >> 23)
+        v = (c + (d ^ a ^ b) + X5 + 0x6ED9EBA1) & M;  c = ((v << 11) & M) | (v >> 21)
+        v = (b + (c ^ d ^ a) + X13 + 0x6ED9EBA1) & M; b = ((v << 15) & M) | (v >> 17)
+        v = (a + (b ^ c ^ d) + X3 + 0x6ED9EBA1) & M;  a = ((v << 3) & M) | (v >> 29)
+        v = (d + (a ^ b ^ c) + X11 + 0x6ED9EBA1) & M; d = ((v << 9) & M) | (v >> 23)
+        v = (c + (d ^ a ^ b) + X7 + 0x6ED9EBA1) & M;  c = ((v << 11) & M) | (v >> 21)
+        v = (b + (c ^ d ^ a) + X15 + 0x6ED9EBA1) & M; b = ((v << 15) & M) | (v >> 17)
+
+        a0 = (a0 + a) & M
+        b0 = (b0 + b) & M
+        c0 = (c0 + c) & M
+        d0 = (d0 + d) & M
+
+    return _PACK_4I(a0, b0, c0, d0)
+
+
+def _rc4_crypt(key: bytes, data: bytes) -> bytes:
+    S = list(range(256))
+    j = 0
+    klen = len(key)
+    for i in range(256):
+        j = (j + S[i] + key[i % klen]) & 0xFF
+        S[i], S[j] = S[j], S[i]
+    out = bytearray(len(data))
+    i = j = 0
+    for idx, b in enumerate(data):
+        i = (i + 1) & 0xFF
+        j = (j + S[i]) & 0xFF
+        S[i], S[j] = S[j], S[i]
+        out[idx] = b ^ S[(S[i] + S[j]) & 0xFF]
+    return bytes(out)
+
+
+def _decode_md5crypt_digest(b64_22: str):
+    if len(b64_22) != 22:
+        return None
+    try:
+        vals = [_CRYPT64_IDX[c] for c in b64_22]
+    except KeyError:
+        return None
+    out = bytearray(16)
+    groups = ((0, 6, 12), (1, 7, 13), (2, 8, 14), (3, 9, 15), (4, 10, 5))
+    for g_idx, (i0, i1, i2) in enumerate(groups):
+        off = g_idx * 4
+        v = vals[off] | (vals[off + 1] << 6) | (vals[off + 2] << 12) | (vals[off + 3] << 18)
+        out[i0] = (v >> 16) & 0xFF
+        out[i1] = (v >> 8) & 0xFF
+        out[i2] = v & 0xFF
+    out[11] = (vals[20] | (vals[21] << 6)) & 0xFF
+    return bytes(out)
+
 
 # --- Dinamik Yapilandirma ---
 WORDLIST_DIR = os.environ.get("HASHER_WORDLIST_DIR", os.path.expanduser("~/wordlists"))
 DEFAULT_WORDLIST_NAME = os.environ.get("HASHER_DEFAULT_WORDLIST", "rockyou.txt")
 CONFIG_DIR = os.environ.get("HASHER_CONFIG_DIR", os.path.expanduser("~/.hasher"))
+CACHE_DIR = os.path.join(CONFIG_DIR, "cache")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 POTFILE = os.path.join(CONFIG_DIR, "hasher.pot")
 
-RULE_SEARCH_DIRS = [
-    os.path.join(CONFIG_DIR, "rules"),
-    "/usr/share/hashcat/rules",
-    "/usr/local/share/hashcat/rules",
-    "/opt/hashcat/rules",
+EXTRA_WORDLIST_DIRS = [
+    WORDLIST_DIR,
+    "/usr/share/wordlists",
+    "/usr/share/wordlists/seclists",
+    "/usr/share/seclists",
+    "/usr/share/seclists/Passwords",
+    "/usr/share/seclists/Usernames",
+    "/opt/wordlists",
+    os.path.expanduser("~/.local/share/wordlists"),
 ]
+
+SLOW_MODES = {400, 500, 1600, 1800, 3200, 5500, 5600, 7400, 10000, 13100, 18200, 22000}
 
 PRIORITY_MODES = [
     0,      # MD5
@@ -39,6 +194,21 @@ PRIORITY_MODES = [
     100,    # SHA1
     1400,   # SHA2-256
     1700,   # SHA2-512
+    2600,   # md5(md5($pass))
+    4500,   # sha1(sha1($pass))
+    300,    # MySQL4.1/MySQL5
+    101,    # nsldap {SHA}
+    111,    # nsldaps {SSHA}
+    17600,  # SHA3-512
+    600,    # BLAKE2b-512
+    17400,  # SHA3-256
+    17800,  # Keccak-256
+    18000,  # Keccak-512
+    6000,   # RIPEMD-160
+    6100,   # Whirlpool
+    31000,  # BLAKE2s-256
+    900,    # MD4
+    70,     # md5(utf16le($pass))
     10,     # md5($pass.$salt)
     20,     # md5($salt.$pass)
     50,     # HMAC-MD5 (key = $pass)
@@ -53,27 +223,157 @@ PRIORITY_MODES = [
     1460,   # HMAC-SHA256 (key = $salt)
     1710,   # sha512($pass.$salt)
     1720,   # sha512($salt.$pass)
+    1750,   # HMAC-SHA512 (key = $pass)
+    1760,   # HMAC-SHA512 (key = $salt)
+    16500,  # JWT (JSON Web Token)
+    5600,   # NetNTLMv2
+    5500,   # NetNTLMv1
+    13100,  # Kerberoast TGS-REP
+    18200,  # Kerberoast AS-REP
+    10000,  # Django (PBKDF2-SHA256)
+    1600,   # Apache $apr1$ MD5
     3200,   # bcrypt
     1800,   # sha512crypt ($6$)
     500,    # md5crypt ($1$)
     7400,   # sha256crypt ($5$)
     400,    # phpass / WordPress ($P$ / $H$)
-    300,    # MySQL4.1/MySQL5
     2611,   # vBulletin < v3.8.5
     2811,   # MyBB 1.2+ / IPB2+
-    5600,   # NetNTLMv2
-    13100,  # Kerberoast TGS-REP
-    18200,  # Kerberoast AS-REP
     22000,  # WPA-PBKDF2-PMKID+EAPOL
 ]
 
 MODULAR_PREFIXES = (
-    "$1$", "$2$", "$2a$", "$2b$", "$2x$", "$2y$",
+    "$1$", "$apr1$", "$2$", "$2a$", "$2b$", "$2x$", "$2y$",
     "$5$", "$6$", "$7$", "$8$", "$9$",
     "$argon2", "$P$", "$H$", "$y$", "$gy$",
     "$md5$", "$sha1$", "pbkdf2_", "sha256$", "sha512$",
-    "scrypt:", "{SSHA", "{SHA", "{MD5"
+    "scrypt:", "{SSHA", "{SHA}", "{MD5}", "$BLAKE2$",
+    "$krb5tgs$", "$krb5asrep$"
 )
+
+MODE_STRUCT_RULES = {
+    0:     (32,  False, None),
+    900:   (32,  False, None),
+    1000:  (32,  False, None),
+    2600:  (32,  False, None),
+    70:    (32,  False, None),
+    10:    (32,  True,  None),
+    20:    (32,  True,  None),
+    30:    (32,  True,  None),
+    40:    (32,  True,  None),
+    50:    (32,  True,  None),
+    60:    (32,  True,  None),
+    2611:  (32,  True,  None),
+    2811:  (32,  True,  None),
+    100:   (40,  False, None),
+    4500:  (40,  False, None),
+    6000:  (40,  False, None),
+    110:   (40,  True,  None),
+    120:   (40,  True,  None),
+    130:   (40,  True,  None),
+    140:   (40,  True,  None),
+    150:   (40,  True,  None),
+    160:   (40,  True,  None),
+    1300:  (56,  False, None),
+    17300: (56,  False, None),
+    1400:  (64,  False, None),
+    17400: (64,  False, None),
+    17800: (64,  False, None),
+    31000: (64,  False, None),
+    1410:  (64,  True,  None),
+    1420:  (64,  True,  None),
+    1430:  (64,  True,  None),
+    1440:  (64,  True,  None),
+    1450:  (64,  True,  None),
+    1460:  (64,  True,  None),
+    10800: (96,  False, None),
+    17500: (96,  False, None),
+    1700:  (128, False, None),
+    17600: (128, False, None),
+    600:   (128, False, None),
+    18000: (128, False, None),
+    6100:  (128, False, None),
+    1710:  (128, True,  None),
+    1720:  (128, True,  None),
+    1730:  (128, True,  None),
+    1740:  (128, True,  None),
+    1750:  (128, True,  None),
+    1760:  (128, True,  None),
+    101:   (None, None, ("ldap_sha",)),
+    111:   (None, None, ("ldap_ssha",)),
+    300:   (None, None, ("mysql5",)),
+    1600:  (None, None, ("$apr1$",)),
+    10000: (None, None, ("pbkdf2_sha256$",)),
+    3200:  (None, None, ("$2$", "$2a$", "$2b$", "$2x$", "$2y$")),
+    1800:  (None, None, ("$6$",)),
+    7400:  (None, None, ("$5$",)),
+    500:   (None, None, ("$1$",)),
+    400:   (None, None, ("$P$", "$H$")),
+    16500: (None, None, ("eyJ",)),
+    13100: (None, None, ("$krb5tgs$",)),
+    18200: (None, None, ("$krb5asrep$",)),
+    5600:  (None, None, ("netntlmv2",)),
+    5500:  (None, None, ("netntlmv1",)),
+}
+
+ALGO_HINT_MAP = [
+    (r"\bdouble[\s_-]?md5\b|md5\s*\(\s*md5", [(2600, "md5(md5($pass))", "Raw Hash")]),
+    (r"\bdouble[\s_-]?sha[\s_-]?1\b|sha1\s*\(\s*sha1", [(4500, "sha1(sha1($pass))", "Raw Hash")]),
+    (r"\bhmac[\s_-]?sha(?:2)?[\s_-]?512\b", [(1750, "HMAC-SHA512 (key = $pass)", "Raw Hash, Authenticated"), (1760, "HMAC-SHA512 (key = $salt)", "Raw Hash, Authenticated")]),
+    (r"\bhmac[\s_-]?sha(?:2)?[\s_-]?256\b", [(1450, "HMAC-SHA256 (key = $pass)", "Raw Hash, Authenticated"), (1460, "HMAC-SHA256 (key = $salt)", "Raw Hash, Authenticated")]),
+    (r"\bhmac[\s_-]?sha[\s_-]?1\b",        [(150,  "HMAC-SHA1 (key = $pass)",   "Raw Hash, Authenticated"), (160,  "HMAC-SHA1 (key = $salt)",   "Raw Hash, Authenticated")]),
+    (r"\bhmac[\s_-]?md5\b",                 [(50,   "HMAC-MD5 (key = $pass)",    "Raw Hash, Authenticated"), (60,   "HMAC-MD5 (key = $salt)",    "Raw Hash, Authenticated")]),
+    (r"\bkerberoast\b|\bkrb5tgs\b",         [(13100, "Kerberos 5, etype 23, TGS-REP", "Network Protocols")]),
+    (r"\bas[\s_-]?rep\b|\bkrb5asrep\b",     [(18200, "Kerberos 5, etype 23, AS-REP", "Network Protocols")]),
+    (r"\bnetntlmv2\b",                      [(5600, "NetNTLMv2", "Network Protocols")]),
+    (r"\bnetntlmv1\b|\bnetntlm\b",          [(5500, "NetNTLMv1", "Network Protocols"), (5600, "NetNTLMv2", "Network Protocols")]),
+    (r"\bmysql\s*(?:4\.1|5)?\b",            [(300,  "MySQL4.1/MySQL5", "Database Server")]),
+    (r"\bdjango\b|\bpbkdf2[\s_-]?sha256\b", [(10000, "Django (PBKDF2-SHA256)", "Framework")]),
+    (r"\bapr1\b|\bhtpasswd\b",              [(1600, "Apache $apr1$ MD5", "HTTP, SMTP, LDAP Server")]),
+    (r"\bssha\b",                           [(111,  "nsldaps, SSHA-1(Base64)", "HTTP, SMTP, LDAP Server")]),
+    (r"\bsha3[\s_-]?512\b",                 [(17600, "SHA3-512", "Raw Hash")]),
+    (r"\bsha3[\s_-]?256\b",                 [(17400, "SHA3-256", "Raw Hash")]),
+    (r"\bblake2b(?:[\s_-]?512)?\b",         [(600,   "BLAKE2b-512", "Raw Hash")]),
+    (r"\bblake2s(?:[\s_-]?256)?\b",         [(31000, "BLAKE2s-256", "Raw Hash")]),
+    (r"\bripemd[\s_-]?160\b",               [(6000,  "RIPEMD-160", "Raw Hash")]),
+    (r"\bkeccak[\s_-]?512\b",               [(18000, "Keccak-512", "Raw Hash")]),
+    (r"\bkeccak[\s_-]?256\b",               [(17800, "Keccak-256", "Raw Hash")]),
+    (r"\bwhirlpool\b",                      [(6100,  "Whirlpool", "Raw Hash")]),
+    (r"\bmd4\b",                            [(900,   "MD4", "Raw Hash")]),
+    (r"\bntlm\b",                           [(1000,  "NTLM", "Operating System")]),
+    (r"\bmd5\b",                            [(0,     "MD5", "Raw Hash")]),
+    (r"\bsha[\s_-]?1\b",                    [(100,   "SHA1", "Raw Hash")]),
+    (r"\bsha(?:2)?[\s_-]?256\b",            [(1400,  "SHA2-256", "Raw Hash")]),
+    (r"\bsha(?:2)?[\s_-]?512\b",            [(1700,  "SHA2-512", "Raw Hash")]),
+    (r"\bjwt\b",                            [(16500, "JWT (JSON Web Token)", "Network Protocols")]),
+    (r"\bbcrypt\b",                         [(3200,  "bcrypt", "Generic KDF")]),
+    (r"\bsha512crypt\b",                    [(1800,  "sha512crypt", "Operating System")]),
+    (r"\bmd5crypt\b",                       [(500,   "md5crypt", "Operating System")]),
+    (r"\bphpass\b|\bwordpress\b",           [(400,   "phpass", "Forums, CMS, E-Commerce")]),
+]
+
+MODE_NAME_BY_ID = {
+    0: "MD5", 10: "md5($pass.$salt)", 20: "md5($salt.$pass)",
+    50: "HMAC-MD5 (key = $pass)", 60: "HMAC-MD5 (key = $salt)",
+    100: "SHA1", 101: "nsldap, SHA-1(Base64)", 110: "sha1($pass.$salt)",
+    111: "nsldaps, SSHA-1(Base64)", 120: "sha1($salt.$pass)",
+    150: "HMAC-SHA1 (key = $pass)", 160: "HMAC-SHA1 (key = $salt)",
+    300: "MySQL4.1/MySQL5", 400: "phpass", 500: "md5crypt", 600: "BLAKE2b-512",
+    900: "MD4", 1000: "NTLM", 1300: "SHA2-224", 1400: "SHA2-256",
+    1410: "sha256($pass.$salt)", 1420: "sha256($salt.$pass)",
+    1450: "HMAC-SHA256 (key = $pass)", 1460: "HMAC-SHA256 (key = $salt)",
+    1600: "Apache $apr1$ MD5", 1700: "SHA2-512",
+    1710: "sha512($pass.$salt)", 1720: "sha512($salt.$pass)",
+    1750: "HMAC-SHA512 (key = $pass)", 1760: "HMAC-SHA512 (key = $salt)",
+    1800: "sha512crypt", 2600: "md5(md5($pass))", 3200: "bcrypt",
+    4500: "sha1(sha1($pass))", 5500: "NetNTLMv1", 5600: "NetNTLMv2",
+    6000: "RIPEMD-160", 6100: "Whirlpool", 7400: "sha256crypt",
+    10000: "Django (PBKDF2-SHA256)", 10800: "SHA2-384",
+    13100: "Kerberos 5, etype 23, TGS-REP", 16500: "JWT (JSON Web Token)",
+    17300: "SHA3-224", 17400: "SHA3-256", 17500: "SHA3-384", 17600: "SHA3-512",
+    17800: "Keccak-256", 18000: "Keccak-512",
+    18200: "Kerberos 5, etype 23, AS-REP", 31000: "BLAKE2s-256",
+}
 
 SALTED_FALLBACK_BY_LEN = {
     32: [
@@ -105,8 +405,45 @@ SALTED_FALLBACK_BY_LEN = {
     128: [
         (1710, "sha512($pass.$salt)",       "Raw Hash, Salted"),
         (1720, "sha512($salt.$pass)",       "Raw Hash, Salted"),
+        (1750, "HMAC-SHA512 (key = $pass)", "Raw Hash, Authenticated"),
+        (1760, "HMAC-SHA512 (key = $salt)", "Raw Hash, Authenticated"),
         (1730, "sha512(utf16le($pass).$salt)", "Raw Hash, Salted"),
         (1740, "sha512($salt.utf16le($pass))", "Raw Hash, Salted"),
+    ],
+}
+
+RAW_FALLBACK_BY_LEN = {
+    32: [
+        (0,     "MD5",             "Raw Hash"),
+        (1000,  "NTLM",            "Operating System"),
+        (900,   "MD4",             "Raw Hash"),
+        (2600,  "md5(md5($pass))", "Raw Hash"),
+    ],
+    40: [
+        (100,   "SHA1",              "Raw Hash"),
+        (6000,  "RIPEMD-160",        "Raw Hash"),
+        (4500,  "sha1(sha1($pass))", "Raw Hash"),
+    ],
+    56: [
+        (1300,  "SHA2-224",    "Raw Hash"),
+        (17300, "SHA3-224",    "Raw Hash"),
+    ],
+    64: [
+        (1400,  "SHA2-256",    "Raw Hash"),
+        (17400, "SHA3-256",    "Raw Hash"),
+        (17800, "Keccak-256",  "Raw Hash"),
+        (31000, "BLAKE2s-256", "Raw Hash"),
+    ],
+    96: [
+        (10800, "SHA2-384",    "Raw Hash"),
+        (17500, "SHA3-384",    "Raw Hash"),
+    ],
+    128: [
+        (1700,  "SHA2-512",    "Raw Hash"),
+        (17600, "SHA3-512",    "Raw Hash"),
+        (600,   "BLAKE2b-512", "Raw Hash"),
+        (18000, "Keccak-512",  "Raw Hash"),
+        (6100,  "Whirlpool",   "Raw Hash"),
     ],
 }
 
@@ -116,6 +453,8 @@ RAW_FALLBACK_MODES = [
     (100,   "SHA1",        "Raw Hash"),
     (1400,  "SHA2-256",    "Raw Hash"),
     (1700,  "SHA2-512",    "Raw Hash"),
+    (17600, "SHA3-512",    "Raw Hash"),
+    (600,   "BLAKE2b-512", "Raw Hash"),
     (500,   "md5crypt",    "Operating System"),
     (1800,  "sha512crypt", "Operating System"),
     (3200,  "bcrypt",      "Generic KDF"),
@@ -132,6 +471,7 @@ class C:
     YELLOW = "\033[93m" if USE else ""
     BLUE = "\033[94m" if USE else ""
     CYAN = "\033[96m" if USE else ""
+    MAGENTA = "\033[95m" if USE else ""
 
 
 def fail(msg, code=2):
@@ -142,6 +482,25 @@ def fail(msg, code=2):
 def check_hashcat():
     if not shutil.which("hashcat"):
         fail("hashcat sistemde bulunamadi. PATH icinde oldugundan emin olun.")
+
+
+def get_rule_search_dirs():
+    dirs = [
+        os.path.join(CONFIG_DIR, "rules"),
+        "/usr/share/hashcat/rules",
+        "/usr/local/share/hashcat/rules",
+        "/var/usrlocal/share/hashcat/rules",
+        "/home/linuxbrew/.linuxbrew/share/hashcat/rules",
+        "/opt/hashcat/rules",
+    ]
+    hc_bin = shutil.which("hashcat")
+    if hc_bin:
+        for candidate_bin in (hc_bin, os.path.realpath(hc_bin)):
+            prefix = os.path.dirname(os.path.dirname(candidate_bin))
+            rel_rules = os.path.join(prefix, "share", "hashcat", "rules")
+            if rel_rules not in dirs:
+                dirs.insert(1, rel_rules)
+    return dirs
 
 
 def load_config():
@@ -161,14 +520,9 @@ def save_config(data):
 
 
 def set_default_wordlist(wl_arg):
-    if os.path.isfile(wl_arg):
-        resolved = os.path.abspath(wl_arg)
-    else:
-        candidate = os.path.join(WORDLIST_DIR, wl_arg)
-        if os.path.isfile(candidate):
-            resolved = os.path.abspath(candidate)
-        else:
-            fail(f"Belirtilen wordlist dosyasi bulunamadi: {wl_arg}")
+    resolved = find_wordlist_on_disk(wl_arg)
+    if not resolved:
+        fail(f"Belirtilen wordlist dosyasi bulunamadi: {wl_arg}")
 
     cfg = load_config()
     cfg["default_wordlist"] = resolved
@@ -177,19 +531,35 @@ def set_default_wordlist(wl_arg):
     print(f"    {C.BOLD}{resolved}{C.RESET}")
 
 
+def find_wordlist_on_disk(name_or_path):
+    if not name_or_path:
+        return None
+    if os.path.isfile(name_or_path):
+        return os.path.abspath(name_or_path)
+    for base in EXTRA_WORDLIST_DIRS:
+        if not os.path.isdir(base):
+            continue
+        candidate = os.path.join(base, name_or_path)
+        if os.path.isfile(candidate):
+            return os.path.abspath(candidate)
+    return None
+
+
 def resolve_wordlist(arg_wordlist):
     if arg_wordlist:
-        if os.path.isfile(arg_wordlist):
-            path = os.path.abspath(arg_wordlist)
-        else:
-            path = os.path.join(WORDLIST_DIR, arg_wordlist)
+        found = find_wordlist_on_disk(arg_wordlist)
+        if found:
+            return found
+        path = os.path.join(WORDLIST_DIR, arg_wordlist)
     else:
         cfg = load_config()
         saved_wl = cfg.get("default_wordlist")
         if saved_wl and os.path.isfile(saved_wl):
-            path = saved_wl
-        else:
-            path = os.path.join(WORDLIST_DIR, DEFAULT_WORDLIST_NAME)
+            return saved_wl
+        found = find_wordlist_on_disk(DEFAULT_WORDLIST_NAME)
+        if found:
+            return found
+        path = os.path.join(WORDLIST_DIR, DEFAULT_WORDLIST_NAME)
 
     if not os.path.isfile(path):
         fail(
@@ -199,58 +569,1005 @@ def resolve_wordlist(arg_wordlist):
     return path
 
 
-def resolve_rule(rule_arg):
-    if not rule_arg:
-        return None
+def find_rule_file(rule_arg):
     if os.path.isfile(rule_arg):
         return os.path.abspath(rule_arg)
 
     target_name = "best64.rule" if rule_arg == "auto" else rule_arg
-    for base_dir in RULE_SEARCH_DIRS:
+    for base_dir in get_rule_search_dirs():
         candidate = os.path.join(base_dir, target_name)
         if os.path.isfile(candidate):
             return candidate
+    return None
 
-    fail(f"Rule dosyasi bulunamadi: {target_name}. Tam yol belirtin: -r /yol/dosya.rule")
+
+def resolve_rules(rule_args):
+    if not rule_args:
+        return []
+    resolved = []
+    for r in rule_args:
+        found = find_rule_file(r)
+        if not found:
+            target_name = "best64.rule" if r == "auto" else r
+            fail(f"Rule dosyasi bulunamadi: {target_name}. Tam yol belirtin: -r /yol/dosya.rule")
+        resolved.append(found)
+    return resolved
+
+
+# --- Tam Matematiksel Leetspeak & Onbellekli CTF Mutasyon Motoru ---
+def _build_all_leet_combos():
+    core_subs = ["sa@", "se3", "si1", "so0", "ss$", "st7"]
+    combos = []
+    for r in range(1, len(core_subs) + 1):
+        for subset in itertools.combinations(core_subs, r):
+            combos.append(" ".join(subset))
+    combos.extend([
+        "sa4", "ss5", "sg9", "sb8", "sl1", "sz2",
+        "sa4 so0", "sa4 se3", "sa4 si1", "sa4 ss5", "sa4 ss$", "sa4 st7",
+        "ss5 se3", "ss5 so0", "ss5 si1",
+        "sa4 se3 si1", "sa4 se3 so0", "sa4 so0 ss5", "ss5 se3 sa4",
+        "sa4 se3 si1 so0", "sa4 se3 si1 so0 ss5", "sa4 se3 si1 so0 ss$",
+    ])
+    return list(dict.fromkeys(combos))
+
+
+def generate_mutation_rules(categories):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    cats = sorted(set(c.strip().lower() for c in categories.split(",") if c.strip()))
+    if "all" in cats:
+        cats = ["border", "case", "chained", "leet", "repeat", "reverse", "strip"]
+
+    cache_key = f"rules_{__version__}_{'_'.join(cats)}.rule"
+    cached_path = os.path.join(CACHE_DIR, cache_key)
+    if os.path.isfile(cached_path) and os.path.getsize(cached_path) > 0:
+        with open(cached_path, "r", encoding="utf-8") as f:
+            cnt = sum(1 for _ in f)
+        return cached_path, cnt, False
+
+    cat_set = set(cats)
+    rules = [":"]
+    leet_combos = _build_all_leet_combos()
+
+    if "case" in cat_set:
+        rules.extend([
+            "l", "u", "c", "C", "t",
+            "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9",
+            "T0 T2", "T1 T3", "T0 T2 T4", "T1 T3 T5",
+            "T0 T2 T4 T6", "T1 T3 T5 T7",
+        ])
+
+    if "reverse" in cat_set:
+        rules.extend([
+            "r", "r l", "r u", "r c", "c r", "t r", "u r",
+            "r $1", "r $!", "r $1$2$3", "r c $1", "c r $1",
+        ])
+
+    if "repeat" in cat_set:
+        rules.extend([
+            "d", "p2", "p3",
+            "c d", "d c", "c p2", "c p3",
+            "u d", "u p2", "u p3",
+            "d $1", "d $!", "c d $1", "c d $!",
+        ])
+
+    if "leet" in cat_set:
+        for lc in leet_combos:
+            rules.append(lc)
+            rules.append(f"c {lc}")
+
+    if "chained" in cat_set:
+        popular_leet = [
+            "sa@", "sa4", "se3", "si1", "so0", "ss$", "ss5",
+            "sa@ so0", "sa4 so0", "sa@ se3", "sa4 se3", "sa@ ss$", "se3 si1", "se3 ss$", "si1 so0",
+            "sa@ se3 si1", "sa@ se3 so0", "sa4 se3 so0", "sa@ so0 ss$", "se3 si1 so0",
+            "sa@ se3 si1 so0", "sa4 se3 si1 so0", "sa@ se3 si1 so0 ss$", "sa4 se3 si1 so0 ss5",
+        ]
+        for lc in popular_leet:
+            rules.append(f"u {lc}")
+            rules.append(f"t {lc}")
+            for suf in ("$1", "$!", "$1$2$3", "$2$0$2$5", "$2$0$2$6"):
+                rules.append(f"{lc} {suf}")
+                rules.append(f"c {lc} {suf}")
+        rules.extend([
+            "r sa@ se3 si1 so0 ss$",
+            "r c sa@ so0",
+            "r c sa@ se3 ss$",
+            "d r", "r d", "c d r",
+        ])
+
+    if "strip" in cat_set:
+        rules.extend([
+            "[", "]", "[[", "]]", "[ ]",
+            "] c", "] $1", "] $!",
+        ])
+
+    if "border" in cat_set:
+        for d in "0123456789":
+            rules.append(f"${d}")
+            rules.append(f"c ${d}")
+            rules.append(f"^{d}")
+        for sym in "!@#$%^&*?._-":
+            rules.append(f"${sym}")
+            rules.append(f"c ${sym}")
+            rules.append(f"^{sym}")
+        common_suffixes = [
+            "$1$2$3", "$1$2$3$4", "$1$2$3$4$5",
+            "$1$!", "$!$1", "$@$", "$1$@", "$@$1", "$#$1", "$1$#",
+            "$!$@", "$0$0$7", "$6$9", "$9$9", "$0$1", "$0$0",
+        ]
+        for suf in common_suffixes:
+            rules.append(suf)
+            rules.append(f"c {suf}")
+        for yr in range(1970, 2031):
+            yr_rule = "".join(f"${ch}" for ch in str(yr))
+            rules.append(yr_rule)
+            rules.append(f"c {yr_rule}")
+        for d1 in "0123456789":
+            for d2 in "0123456789":
+                rules.append(f"${d1}${d2}")
+                rules.append(f"c ${d1}${d2}")
+
+    deduped = list(dict.fromkeys(rules))
+    with open(cached_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(deduped) + "\n")
+    return cached_path, len(deduped), False
+
+
+def build_top_slice_wordlist(wordlist_path, limit=100000, max_word_len=None):
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    try:
+        st = os.stat(wordlist_path)
+    except OSError:
+        return None, 0, False
+
+    sig = hashlib.sha1(
+        f"{os.path.abspath(wordlist_path)}:{st.st_mtime_ns}:{st.st_size}:{limit}:{max_word_len}".encode()
+    ).hexdigest()[:16]
+    cached_slice = os.path.join(CACHE_DIR, f"slice_{limit}_{max_word_len or 'any'}_{sig}.txt")
+
+    if os.path.isfile(cached_slice) and os.path.getsize(cached_slice) > 0:
+        with open(cached_slice, "r", encoding="utf-8", errors="ignore") as f:
+            cnt = sum(1 for _ in f)
+        return (cached_slice, cnt, False) if cnt >= 2 else (None, 0, False)
+
+    lines = []
+    try:
+        with open(wordlist_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                s = line.rstrip("\r\n")
+                if not s:
+                    continue
+                if max_word_len and not (2 <= len(s) <= max_word_len):
+                    continue
+                lines.append(s)
+                if len(lines) >= limit:
+                    break
+    except OSError:
+        return None, 0, False
+
+    if len(lines) < 2:
+        return None, 0, False
+
+    with open(cached_slice, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return cached_slice, len(lines), False
+
+
+def load_wordlist_prefix_cached(wl_path, limit):
+    if not wl_path or not os.path.isfile(wl_path):
+        return []
+    try:
+        st = os.stat(wl_path)
+        key = (os.path.abspath(wl_path), st.st_mtime_ns, st.st_size, limit)
+    except OSError:
+        return []
+
+    if key in _WL_MEM_CACHE:
+        return _WL_MEM_CACHE[key]
+
+    words = []
+    try:
+        with open(wl_path, "r", encoding="utf-8", errors="ignore") as f:
+            for idx, line in enumerate(f):
+                if idx >= limit:
+                    break
+                w = line.rstrip("\r\n")
+                if w:
+                    words.append(w)
+    except OSError:
+        return []
+
+    _WL_MEM_CACHE[key] = words
+    return words
+
+
+# --- Dinamik Sozluk & Web Kaziyici ---
+def build_seed_wordlist(seed_text):
+    raw_tokens = [t.strip() for t in re.split(r"[,;\s]+", seed_text) if t.strip()]
+    if not raw_tokens:
+        fail("--seed parametresi icin en az bir kelime belirtin.")
+
+    words = []
+    lower_tokens = [t.lower() for t in raw_tokens]
+
+    for t in raw_tokens:
+        words.extend([t, t.lower(), t.upper(), t.capitalize()])
+
+    if len(lower_tokens) >= 2:
+        for perm in itertools.permutations(lower_tokens, min(len(lower_tokens), 3)):
+            for sep in ("", "_", "-", "."):
+                joined = sep.join(perm)
+                words.append(joined)
+                words.append(sep.join(p.capitalize() for p in perm))
+            first_init = perm[0][0]
+            for sep in ("", ".", "_", "-"):
+                words.append(f"{first_init}{sep}{perm[1]}")
+                words.append(f"{first_init.upper()}{sep}{perm[1].capitalize()}")
+
+    deduped = list(dict.fromkeys(w for w in words if w))
+    tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".seed.txt", delete=False, encoding="utf-8")
+    tmp.write("\n".join(deduped) + "\n")
+    tmp.close()
+    return tmp.name, len(deduped)
+
+
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self._skip = False
+        self.chunks = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() in ("script", "style", "noscript", "svg"):
+            self._skip = True
+
+    def handle_endtag(self, tag):
+        if tag.lower() in ("script", "style", "noscript", "svg"):
+            self._skip = False
+
+    def handle_data(self, data):
+        if not self._skip and data.strip():
+            self.chunks.append(data)
+
+
+def scrape_url_wordlist(url, min_len=4):
+    if not url.startswith(("http://", "https://")):
+        url = "https://" + url
+
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) hasher/11.0"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+            html_bytes = resp.read()
+            charset = resp.headers.get_content_charset() or "utf-8"
+            html_text = html_bytes.decode(charset, errors="replace")
+    except Exception as exc:
+        print(f"{C.YELLOW}[uyari]{C.RESET} Web sayfasi cekilemedi ({url}): {exc}")
+        return None, 0
+
+    parser = _TextExtractor()
+    parser.feed(html_text)
+    full_text = " ".join(parser.chunks)
+
+    tokens = re.findall(r"[A-Za-z0-9À-ÖØ-öø-ÿ_-]+", full_text)
+    words = []
+    for tok in tokens:
+        clean = tok.strip("-_")
+        if len(clean) >= min_len:
+            words.append(clean)
+            words.append(clean.lower())
+
+    deduped = list(dict.fromkeys(words))
+    if not deduped:
+        return None, 0
+
+    tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".scrape.txt", delete=False, encoding="utf-8")
+    tmp.write("\n".join(deduped) + "\n")
+    tmp.close()
+    return tmp.name, len(deduped)
+
+
+# --- Akilli Blok, Kurumsal Format, JSON/Markdown/CSV & Coklu Hash Ayiklayici ---
+HEX_HASH_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{56}|[0-9a-fA-F]{64}|[0-9a-fA-F]{80}|[0-9a-fA-F]{96}|[0-9a-fA-F]{128})$"
+)
+HASH_SALT_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128}):[^\s]+$"
+)
+MYSQL5_RE = re.compile(r"^\*[0-9a-fA-F]{40}$")
+LDAP_PREFIX_RE = re.compile(r"^\{(?:SSHA(?:256|512)?|SHA|MD5)\}")
+LDAP_HASH_RE = re.compile(r"^\{(?:SSHA(?:256|512)?|SHA|MD5)\}[A-Za-z0-9+/=]{16,}$")
+DJANGO_PBKDF2_RE = re.compile(r"^pbkdf2_sha(?:1|256|512)\$\d+\$[^$\s]+\$[A-Za-z0-9+/=]{16,}$")
+MODULAR_HASH_RE = re.compile(
+    r"^(?:\$(?:1|apr1|2[abxy]?|5|6|7|8|9|argon2[id]?|P|H|y|gy|md5|sha1|BLAKE2|krb5tgs|krb5asrep)\$[^\s]{8,}"
+    r"|pbkdf2_sha(?:1|256|512)\$\d+\$[^$\s]+\$[A-Za-z0-9+/=]{16,}"
+    r"|(?:sha256\$|sha512\$|scrypt:)[^\s]{8,}"
+    r"|\{(?:SSHA(?:256|512)?|SHA|MD5)\}[A-Za-z0-9+/=]{16,})$"
+)
+JWT_RE = re.compile(r"^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$")
+NETNTLM_RE = re.compile(r"^[^:\s]+::[^:\s]*:[0-9a-fA-F]{16,48}:[0-9a-fA-F]{32,48}:[0-9a-fA-F]{16,}$")
+B64_DIGEST_RE = re.compile(r"^(?:[A-Za-z0-9+/]{22}==|[A-Za-z0-9+/]{27}=|[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{86}==)$")
+KRB_LINE_RE = re.compile(r"^(?:([^:\s]+):)?(\$(?:krb5tgs|krb5asrep)\$\d+\$[^\s]+)$")
+KV_HASH_RE = re.compile(r"^(hash|md5|md4|sha1|sha256|sha512|sha3[-_]?256|sha3[-_]?512|ntlm|jwt|blake2[bs]?|mysql5?)[:=](.+)$", re.IGNORECASE)
+
+BLOCK_HEADER_RE = re.compile(
+    r"^(?:={3,}|-{3,}|#{1,4}\s+|(?:Question|Soru|Task|Gorev|Advice)\s*(?:n[°o]?\s*)?\d+\b)",
+    re.IGNORECASE,
+)
+INSTRUCTION_VERB_RE = re.compile(
+    r"\b(?:find|crack|recover|solve|decode|decrypt|calculate|discover|get|guess|break|bul|kir|coz|hesapla)\b",
+    re.IGNORECASE,
+)
+SINGLE_LABEL_LINE_RE = re.compile(
+    r"^(?:(?:Base64|0x|Hex|Raw|Salted|HMAC|MD5|MD4|SHA1|SHA256|SHA512|SHA3|NTLM|NetNTLMv1|NetNTLMv2|Kerberoast|AS-REP|JWT|bcrypt|MySQL5?|Django|LDAP|APR1|Hash|Target|Sample|Case|User)\b[A-Za-z0-9_./()\s-]{0,28}:?|[A-Za-z0-9_.-]{2,20}:)$",
+    re.IGNORECASE,
+)
+JSON_NOISE_SEEDS = {
+    "user", "username", "login", "account", "hash", "hashes", "password",
+    "pass", "pwd", "digest", "salt", "token", "id", "name", "email", "type", "alg", "algo",
+}
 
 
 def is_standard_hex_hash(val):
-    return bool(re.fullmatch(r"(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})", val))
+    return bool(HEX_HASH_RE.fullmatch(val))
 
 
-def extract_hash_input(raw_input):
-    """
-    /etc/shadow, Windows SAM veya user:hash satirlarindan saf hash'i ayiklar.
-    hash:salt formatini bozmadan korur.
-    """
-    s = raw_input.strip()
-    if not s or ":" not in s:
-        return s, None
+def try_decode_b64_digest(val):
+    if not B64_DIGEST_RE.fullmatch(val):
+        return None
+    try:
+        raw = base64.b64decode(val, validate=True)
+        if len(raw) in (16, 20, 32, 64):
+            return raw.hex()
+    except Exception:
+        return None
+    return None
 
-    # 1. Windows SAM dump formati: user:rid:lm_hash:ntlm_hash:::
-    sam_match = re.match(r"^[^:\s]+:\d+:[0-9a-fA-F]{32}:([0-9a-fA-F]{32})(?:::.*)?$", s)
+
+def is_single_hash_token(val):
+    if (
+        is_standard_hex_hash(val)
+        or MYSQL5_RE.fullmatch(val)
+        or MODULAR_HASH_RE.fullmatch(val)
+        or HASH_SALT_RE.fullmatch(val)
+        or JWT_RE.fullmatch(val)
+        or NETNTLM_RE.fullmatch(val)
+    ):
+        return True
+    if val.lower().startswith("0x") and is_standard_hex_hash(val[2:]):
+        return True
+    if try_decode_b64_digest(val) is not None:
+        return True
+    return False
+
+
+def format_hash_for_mode(hash_value, mode_id):
+    h = hash_value.strip()
+    if mode_id in (600, 31000) and not h.startswith("$BLAKE2$"):
+        return f"$BLAKE2${h.lower()}"
+    return h
+
+
+def normalize_potfile_hash(formatted_hash):
+    if is_standard_hex_hash(formatted_hash):
+        return formatted_hash.lower()
+    if MYSQL5_RE.fullmatch(formatted_hash):
+        return formatted_hash.upper()
+    if HASH_SALT_RE.fullmatch(formatted_hash):
+        raw_part, salt_part = formatted_hash.split(":", 1)
+        return f"{raw_part.lower()}:{salt_part}"
+    return formatted_hash
+
+
+def _normalize_single_token(tok):
+    if tok.lower().startswith("0x") and is_standard_hex_hash(tok[2:]):
+        return tok[2:], "0x hex oneki temizlendi"
+    b64_hex = try_decode_b64_digest(tok)
+    if b64_hex:
+        return b64_hex, f"Base64 digest ({tok[:12]}...) Hex formatina cevrildi"
+    return tok, None
+
+
+def _clean_token_wrapper(tok):
+    """JSON, Markdown (`code`, **bold**) ve noktalama sarmalayicilarini MySQL5/LDAP oneklerini bozmadan temizler."""
+    t = tok.strip()
+    changed = True
+    while changed and t:
+        changed = False
+        if len(t) >= 4 and t.startswith("**") and t.endswith("**"):
+            t = t[2:-2]
+            changed = True
+        elif len(t) >= 2 and t[0] == "`" and t[-1] == "`":
+            t = t[1:-1]
+            changed = True
+        elif len(t) >= 2 and t[0] == "*" and t[-1] == "*" and not MYSQL5_RE.fullmatch(t):
+            t = t[1:-1]
+            changed = True
+        stripped = t.strip(",;()[]\"'<>`")
+        if stripped != t:
+            t = stripped
+            changed = True
+        if t.endswith("}") and not t.startswith("{"):
+            t = t[:-1]
+            changed = True
+        if t.startswith("{") and not LDAP_PREFIX_RE.match(t):
+            t = t[1:]
+            changed = True
+        if t.endswith(":"):
+            t = t[:-1]
+            changed = True
+    return t
+
+
+def extract_hashes_from_line(line):
+    s = line.strip()
+    if not s:
+        return [], ""
+
+    # 1. Kerberoast / AS-REP
+    krb_m = KRB_LINE_RE.fullmatch(s)
+    if krb_m:
+        u_prefix, krb_hash = krb_m.group(1), krb_m.group(2)
+        k_kind = "Kerberoast TGS-REP" if krb_hash.startswith("$krb5tgs$") else "Kerberos AS-REP"
+        note = f"{k_kind} bileti ayiklandi (user: {u_prefix})" if u_prefix else f"{k_kind} bileti tespit edildi"
+        return [{
+            "hash": krb_hash,
+            "alt_salted": None,
+            "note": note,
+            "extra_ctx": u_prefix or "",
+            "username": u_prefix or None,
+        }], ""
+
+    # 2. NetNTLMv1 / NetNTLMv2
+    if NETNTLM_RE.fullmatch(s):
+        parts = s.split(":")
+        proto_tag = "NetNTLMv1" if (len(parts[3]) == 48 and len(parts[4]) == 48) else "NetNTLMv2"
+        return [{
+            "hash": s,
+            "alt_salted": None,
+            "note": f"{proto_tag} yakalamasi tespit edildi (user: {parts[0]}, domain: {parts[2] or '-'})",
+            "extra_ctx": parts[0],
+            "username": parts[0],
+        }], ""
+
+    # 3. Windows SAM dump: user:rid:lm:ntlm:::
+    sam_match = re.match(r"^([^:\s]+):\d+:[0-9a-fA-F]{32}:([0-9a-fA-F]{32})(?:::.*)?$", s)
     if sam_match:
-        return sam_match.group(1), "Windows SAM satirindan NTLM hash ayiklandi"
+        return [{
+            "hash": sam_match.group(2),
+            "alt_salted": None,
+            "note": f"Windows SAM satirindan NTLM ayiklandi (user: {sam_match.group(1)})",
+            "extra_ctx": sam_match.group(1),
+            "username": sam_match.group(1),
+        }], ""
 
-    # 2. /etc/shadow veya user:$id$... formati
+    # 4. Tek satir user:MySQL5 / user:Django / user:LDAP / user:Shadow / user:APR1
+    if " " not in s and ":" in s:
+        u_part, rest_part = s.split(":", 1)
+        if not is_standard_hex_hash(u_part):
+            if MYSQL5_RE.fullmatch(rest_part):
+                return [{
+                    "hash": rest_part,
+                    "alt_salted": None,
+                    "note": f"MySQL 4.1/5 kaydi ayiklandi (user: {u_part})",
+                    "extra_ctx": u_part,
+                    "username": u_part,
+                }], ""
+            if DJANGO_PBKDF2_RE.fullmatch(rest_part):
+                return [{
+                    "hash": rest_part,
+                    "alt_salted": None,
+                    "note": f"Django PBKDF2 kaydi ayiklandi (user: {u_part})",
+                    "extra_ctx": u_part,
+                    "username": u_part,
+                }], ""
+            if LDAP_HASH_RE.fullmatch(rest_part):
+                return [{
+                    "hash": rest_part,
+                    "alt_salted": None,
+                    "note": f"LDAP hash kaydi ayiklandi (user: {u_part})",
+                    "extra_ctx": u_part,
+                    "username": u_part,
+                }], ""
+
     shadow_match = re.match(
-        r"^[^:\s]+:(\$(?:1|2[abxy]?|5|6|y|gy|argon2[id]?|P|H|md5|sha1|pbkdf2)[^:\s]*)(?::.*)?$",
+        r"^([^:\s]+):(\$(?:1|apr1|2[abxy]?|5|6|y|gy|argon2[id]?|P|H|md5|sha1|BLAKE2)\$[^:\s]{8,})(?::.*)?$",
         s
     )
     if shadow_match:
-        return shadow_match.group(1), "Shadow/User satirindan hash ayiklandi"
+        return [{
+            "hash": shadow_match.group(2),
+            "alt_salted": None,
+            "note": f"Shadow/htpasswd satirindan ayiklandi (user: {shadow_match.group(1)})",
+            "extra_ctx": shadow_match.group(1),
+            "username": shadow_match.group(1),
+        }], ""
 
-    # 3. user:raw_hex_hash formati (sol taraf hex hash degil, sag taraf hex hash ise)
-    left, right = s.split(":", 1)
-    if (not is_standard_hex_hash(left)) and is_standard_hex_hash(right):
-        return right, f"'{left}' kullanici oneki temizlendi"
+    # 5. Tek satir algoritma etiketli hash: sha256:<hash>, md5=<hash>, mysql:*<hash>
+    if " " not in s:
+        kv_full = KV_HASH_RE.fullmatch(s)
+        if kv_full:
+            lbl, candidate = kv_full.group(1), kv_full.group(2)
+            if is_single_hash_token(candidate):
+                norm_h, n_note = _normalize_single_token(candidate)
+                return [{
+                    "hash": norm_h,
+                    "alt_salted": None,
+                    "note": n_note or f"Algoritma etiketi ({lbl}) ayiklandi",
+                    "extra_ctx": lbl,
+                    "username": None,
+                }], ""
 
-    # 4. Aksi halde hash:salt formatidir, dokunma
-    return s, None
+    # 6. Tek satir CSV: user,hash veya user,hash,salt
+    if " " not in s and "," in s and not s.startswith("{"):
+        csv_parts = [p.strip("\"'") for p in s.split(",")]
+        if len(csv_parts) == 2 and (not is_single_hash_token(csv_parts[0])) and is_single_hash_token(csv_parts[1]):
+            norm_h, n_note = _normalize_single_token(csv_parts[1])
+            return [{
+                "hash": norm_h,
+                "alt_salted": None,
+                "note": n_note or f"CSV satirindan ayiklandi (user: {csv_parts[0]})",
+                "extra_ctx": csv_parts[0],
+                "username": csv_parts[0],
+            }], ""
+        if len(csv_parts) == 3 and (not is_standard_hex_hash(csv_parts[0])) and is_standard_hex_hash(csv_parts[1]) and csv_parts[2]:
+            return [{
+                "hash": f"{csv_parts[1]}:{csv_parts[2]}",
+                "alt_salted": None,
+                "note": f"CSV user,hash,salt satirindan ayiklandi (user: {csv_parts[0]})",
+                "extra_ctx": csv_parts[0],
+                "username": csv_parts[0],
+            }], ""
+
+    # 7. 3-parcali kayit: user:hash:salt VEYA user:salt:hash
+    if s.count(":") == 2 and " " not in s:
+        p1, p2, p3 = s.split(":", 2)
+        if (not is_standard_hex_hash(p1)) and is_standard_hex_hash(p2) and p3:
+            return [{
+                "hash": f"{p2}:{p3}",
+                "alt_salted": None,
+                "note": f"3-parcali user:hash:salt kaydindan ayiklandi (user: {p1}, salt: {p3})",
+                "extra_ctx": p1,
+                "username": p1,
+            }], ""
+        if (not is_standard_hex_hash(p1)) and (not is_standard_hex_hash(p2)) and is_standard_hex_hash(p3) and p2:
+            return [{
+                "hash": f"{p3}:{p2}",
+                "alt_salted": None,
+                "note": f"3-parcali user:salt:hash kaydindan ayiklandi (user: {p1}, salt: {p2})",
+                "extra_ctx": p1,
+                "username": p1,
+            }], ""
+
+    # 8. Tek token olarak sol:sag (user:hash VEYA salt:hash VEYA hash:salt)
+    if ":" in s and " " not in s:
+        left, right = s.split(":", 1)
+        if (not is_standard_hex_hash(left)) and is_standard_hex_hash(right):
+            return [{
+                "hash": right,
+                "alt_salted": f"{right}:{left}",
+                "note": f"'{left}' oneki ayiklandi (hem ham hash hem salt:hash olarak desteklenir)",
+                "extra_ctx": left,
+                "username": left,
+            }], ""
+        if HASH_SALT_RE.fullmatch(s):
+            return [{
+                "hash": s,
+                "alt_salted": None,
+                "note": None,
+                "extra_ctx": "",
+                "username": None,
+            }], ""
+
+    # 9. Coklu token tarama (JSON, Markdown, duz metin, karma satirlar)
+    json_user = None
+    ju_m = re.search(r'"(?:user|username|login|account)"\s*:\s*"([^"\s]{2,40})"', s, re.IGNORECASE)
+    if ju_m:
+        json_user = ju_m.group(1)
+
+    raw_tokens = []
+    for wt in s.split():
+        if "," in wt and not NETNTLM_RE.fullmatch(wt) and not MODULAR_HASH_RE.fullmatch(wt):
+            sub_parts = [sp for sp in wt.split(",") if sp]
+            raw_tokens.extend(sub_parts)
+        else:
+            raw_tokens.append(wt)
+
+    found_items = []
+    remaining = []
+
+    for tok in raw_tokens:
+        clean_tok = _clean_token_wrapper(tok)
+        if not clean_tok:
+            continue
+
+        krb_tok = KRB_LINE_RE.fullmatch(clean_tok)
+        if krb_tok:
+            u_p, k_h = krb_tok.group(1), krb_tok.group(2)
+            found_items.append({
+                "hash": k_h,
+                "alt_salted": None,
+                "note": f"Kerberos bileti ayiklandi (user: {u_p})" if u_p else "Kerberos bileti tespit edildi",
+                "extra_ctx": u_p or "",
+                "username": u_p or json_user,
+            })
+            continue
+
+        kv_match = KV_HASH_RE.fullmatch(clean_tok)
+        if kv_match:
+            lbl, candidate = kv_match.group(1), _clean_token_wrapper(kv_match.group(2))
+            if is_single_hash_token(candidate):
+                norm_h, n_note = _normalize_single_token(candidate)
+                found_items.append({
+                    "hash": norm_h,
+                    "alt_salted": None,
+                    "note": n_note or f"Algoritma etiketi ({lbl}) ayiklandi",
+                    "extra_ctx": lbl,
+                    "username": json_user,
+                })
+                continue
+
+        # Bosluksuz JSON cifti: "hash":"5d4140..."
+        if ":" in clean_tok and not is_single_hash_token(clean_tok):
+            l_raw, r_raw = clean_tok.split(":", 1)
+            l_clean = _clean_token_wrapper(l_raw)
+            r_clean = _clean_token_wrapper(r_raw)
+            if l_clean.lower() in JSON_NOISE_SEEDS and is_single_hash_token(r_clean):
+                norm_h, n_note = _normalize_single_token(r_clean)
+                found_items.append({
+                    "hash": norm_h,
+                    "alt_salted": None,
+                    "note": n_note or "JSON alanindan ayiklandi",
+                    "extra_ctx": "",
+                    "username": json_user,
+                })
+                continue
+
+        if clean_tok.count(":") == 2 and not is_single_hash_token(clean_tok):
+            p1, p2, p3 = clean_tok.split(":", 2)
+            if (not is_standard_hex_hash(p1)) and is_standard_hex_hash(p2) and p3:
+                found_items.append({
+                    "hash": f"{p2}:{p3}",
+                    "alt_salted": None,
+                    "note": f"3-parcali user:hash:salt kaydindan ayiklandi (user: {p1})",
+                    "extra_ctx": p1,
+                    "username": p1,
+                })
+                continue
+
+        if ":" in clean_tok and not is_single_hash_token(clean_tok):
+            l_part, r_part = clean_tok.split(":", 1)
+            if (not is_standard_hex_hash(l_part)) and is_single_hash_token(r_part):
+                norm_h, n_note = _normalize_single_token(r_part)
+                found_items.append({
+                    "hash": norm_h,
+                    "alt_salted": f"{norm_h}:{l_part}" if is_standard_hex_hash(norm_h) else None,
+                    "note": n_note or f"'{l_part}' oneki ayiklandi",
+                    "extra_ctx": l_part,
+                    "username": l_part,
+                })
+                continue
+
+        if is_single_hash_token(clean_tok):
+            norm_h, n_note = _normalize_single_token(clean_tok)
+            if not n_note and (tok.startswith("`") or tok.startswith("**")):
+                n_note = "Markdown bicimlendirmesinden ayiklandi"
+            elif not n_note and json_user:
+                n_note = f"JSON nesnesinden ayiklandi (user: {json_user})"
+            found_items.append({
+                "hash": norm_h,
+                "alt_salted": None,
+                "note": n_note,
+                "extra_ctx": "",
+                "username": json_user,
+            })
+        else:
+            remaining.append(tok)
+
+    rem_str = " ".join(remaining).strip()
+    if found_items and s.startswith("{") and s.endswith("}"):
+        rem_str = ""
+    return found_items, rem_str
+
+
+def _is_per_hash_label(text):
+    if not text or BLOCK_HEADER_RE.match(text):
+        return False
+    if INSTRUCTION_VERB_RE.search(text):
+        return False
+    return bool(SINGLE_LABEL_LINE_RE.fullmatch(text))
+
+
+def parse_smart_payload(raw_text):
+    blocks = []
+    cur_lines = []
+    cur_has_hash = False
+
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if cur_has_hash:
+                blocks.append(cur_lines)
+                cur_lines = []
+                cur_has_hash = False
+            continue
+
+        if cur_has_hash and BLOCK_HEADER_RE.match(line):
+            blocks.append(cur_lines)
+            cur_lines = []
+            cur_has_hash = False
+
+        if line.startswith("#"):
+            continue
+
+        cur_lines.append(line)
+        items, _ = extract_hashes_from_line(line)
+        if items:
+            cur_has_hash = True
+
+    if cur_lines:
+        blocks.append(cur_lines)
+
+    tasks = []
+    for blk in blocks:
+        shared_ctx_parts = []
+        active_labels = []
+        line_entries = []
+
+        for line in blk:
+            items, rem_ctx = extract_hashes_from_line(line)
+            if items:
+                combined_line_ctx = []
+                if active_labels:
+                    combined_line_ctx.extend(active_labels)
+                if rem_ctx:
+                    combined_line_ctx.append(rem_ctx)
+                line_entries.append((items, " | ".join(combined_line_ctx)))
+            else:
+                if rem_ctx:
+                    if _is_per_hash_label(rem_ctx):
+                        active_labels = [rem_ctx]
+                    else:
+                        active_labels = []
+                        shared_ctx_parts.append(rem_ctx)
+
+        shared_ctx = " | ".join(shared_ctx_parts).strip()
+        for items, line_ctx in line_entries:
+            for it in items:
+                per_hash_parts = []
+                if shared_ctx:
+                    per_hash_parts.append(shared_ctx)
+                if line_ctx:
+                    per_hash_parts.append(line_ctx)
+                if it["extra_ctx"]:
+                    per_hash_parts.append(it["extra_ctx"])
+
+                tasks.append({
+                    "hash": it["hash"],
+                    "alt_salted": it["alt_salted"],
+                    "note": it["note"],
+                    "username": it.get("username"),
+                    "context": " | ".join(per_hash_parts).strip(),
+                })
+
+    return tasks
+
+
+def analyze_context_cues(context_text):
+    cues = {
+        "preferred_modes": [],
+        "hard_lock_mode": False,
+        "prefer_salted": False,
+        "mutation_priority": None,
+        "mutation_label": None,
+        "url": None,
+        "masks": [],
+        "generic_pin": False,
+        "seed": None,
+        "wordlist_hint": None,
+        "combinator_hint": False,
+        "summary": [],
+    }
+    if not context_text:
+        return cues
+
+    low = context_text.lower()
+    seen_m = set()
+
+    if re.search(r"\bsalt(?:ed)?\b|\bhmac\b", low):
+        cues["prefer_salted"] = True
+
+    explicit_mod = re.search(r"(?:^|[\s(\[])(?:-m|mod(?:e)?)\s+(\d{1,6})\b", low)
+    if explicit_mod:
+        m_id = int(explicit_mod.group(1))
+        m_name = MODE_NAME_BY_ID.get(m_id, f"Mod-{m_id}")
+        cues["preferred_modes"].append((m_id, m_name, "Context Mode"))
+        seen_m.add(m_id)
+        cues["hard_lock_mode"] = True
+
+    matched_algos = []
+    occupied_spans = []
+    for pattern, mode_list in ALGO_HINT_MAP:
+        for m in re.finditer(pattern, low):
+            s_idx, e_idx = m.span()
+            if any(not (e_idx <= os_ or s_idx >= oe_) for os_, oe_ in occupied_spans):
+                continue
+            occupied_spans.append((s_idx, e_idx))
+            for mt in mode_list:
+                matched_algos.append((s_idx, mt))
+
+    matched_algos.sort(key=lambda x: x[0])
+    rare_first = [mt for _, mt in matched_algos if mt[0] not in (0, 100, 1000)]
+    common_next = [mt for _, mt in matched_algos if mt[0] in (0, 100, 1000)]
+
+    for mt in (rare_first + common_next):
+        if mt[0] not in seen_m:
+            seen_m.add(mt[0])
+            cues["preferred_modes"].append(mt)
+
+    url_m = re.search(r"https?://[^\s|\"'<>]+", context_text)
+    if url_m:
+        cues["url"] = url_m.group(0).rstrip(".,;)")
+        cues["summary"].append(f"Hedef URL tespit edildi: {cues['url']}")
+
+    cleaned_phone_ctx = re.sub(
+        r"\b(?:question|soru|task|gorev|advice|test|bug)\s*(?:n[°o]?\s*)?\d+\b",
+        " ",
+        context_text,
+        flags=re.IGNORECASE,
+    )
+    phone_mask_added = False
+    has_phone_cue = (
+        any(k in low for k in ("phone", "telefon", "sint maarten", "+1721", "1721"))
+        or bool(re.search(r"\+\d", cleaned_phone_ctx))
+    )
+    if has_phone_cue:
+        partial_m = re.search(r"\+(\d[\d\s().-]{0,14}?)([Xx*?#-]{2,10})\b", cleaned_phone_ctx)
+        if partial_m:
+            known_digits = re.sub(r"\D", "", partial_m.group(1))
+            unknown_count = len(re.sub(r"[^Xx*?]", "", partial_m.group(2)))
+            if known_digits and unknown_count > 0:
+                cues["masks"].append(f"+{known_digits}" + ("?d" * unknown_count))
+                cues["masks"].append(f"{known_digits}" + ("?d" * unknown_count))
+                cues["summary"].append(f"Kismi Telefon Maskesi uretildi: {cues['masks'][0]}")
+                phone_mask_added = True
+        else:
+            intl_m = re.search(r"\+(\d[\d\s().-]{0,14})", cleaned_phone_ctx)
+            if intl_m:
+                raw_digits = re.sub(r"\D", "", intl_m.group(1))
+                if raw_digits:
+                    prefix_digits = raw_digits[:4] if len(raw_digits) > 5 else raw_digits
+                    total_len = 11 if prefix_digits.startswith("1") else 12
+                    rem = max(4, total_len - len(prefix_digits))
+                    cues["masks"].append(f"+{prefix_digits}" + ("?d" * rem))
+                    cues["masks"].append(f"{prefix_digits}" + ("?d" * rem))
+                    if rem + 1 <= 9:
+                        cues["masks"].append(f"+{prefix_digits}" + ("?d" * (rem + 1)))
+                    cues["summary"].append(f"Telefon/Mask kalibi uretildi: {cues['masks'][0]}")
+                    phone_mask_added = True
+
+    if not phone_mask_added:
+        digit_m = re.search(
+            r"\b(\d{1,2})[\s-]?(?:digit|haneli|basamakli)(?:\s+[A-Za-z0-9_-]+){0,2}\b",
+            low,
+        )
+        if digit_m and ("hex" not in low) and ("bit" not in low):
+            n_dig = int(digit_m.group(1))
+            if 3 <= n_dig <= 8:
+                mask_s = "?d" * n_dig
+                cues["masks"].append(mask_s)
+                cues["summary"].append(f"Dinamik {n_dig}-haneli PIN/Kod maskesi uretildi ({mask_s})")
+        elif re.search(r"\bpin\b", low):
+            cues["generic_pin"] = True
+            cues["masks"].append("?d?d?d?d?d?d")
+            cues["summary"].append("Genel PIN/Rakam maskesi tespit edildi (4-6 hane)")
+
+    # JSON key/value bloklarini tirnakli seed analizinden disla
+    seed_scan_ctx = re.sub(r"\{[^{}]*:[^{}]*\}", " ", context_text)
+    double_quoted = re.findall(r"[\"«]([^\"»]{2,40})[\"»](?!\s*:)", seed_scan_ctx)
+    single_quoted = re.findall(r"(?:^|\s)'([^'\n]{2,40})'(?=\s|$|[.,;:!?])", seed_scan_ctx)
+    valid_seeds = [
+        q.strip() for q in (double_quoted + single_quoted)
+        if not q.strip().startswith("http")
+        and q.strip().lower() not in JSON_NOISE_SEEDS
+        and not re.match(r"^advice\b", q.strip(), re.IGNORECASE)
+        and not is_single_hash_token(q.strip())
+    ]
+    if valid_seeds:
+        cues["seed"] = " ".join(valid_seeds)
+        cues["summary"].append(f"Tirnak ici hedef kelime/isim: '{cues['seed']}'")
+
+    wl_file_m = re.search(r"\b([A-Za-z0-9_-]+\.(?:txt|lst|dic))\b", context_text)
+    if wl_file_m:
+        found_wl = find_wordlist_on_disk(wl_file_m.group(1))
+        if found_wl:
+            cues["wordlist_hint"] = found_wl
+            cues["summary"].append(f"Wordlist bulundu: {os.path.basename(found_wl)}")
+    else:
+        for keyword, candidates in [
+            ("male name", ["malenames.txt", "male-names.txt", "names.txt"]),
+            ("female name", ["femalenames.txt", "female-names.txt", "names.txt"]),
+            ("adele", ["adele.txt"]),
+        ]:
+            if keyword in low:
+                for cand in candidates:
+                    found_wl = find_wordlist_on_disk(cand)
+                    if found_wl:
+                        cues["wordlist_hint"] = found_wl
+                        cues["summary"].append(f"Konu bazli wordlist secildi: {os.path.basename(found_wl)}")
+                        break
+
+    if any(k in low for k in ("reverse", "backwards", "order mutation", "ters")):
+        cues["mutation_priority"] = "reverse,case"
+        cues["mutation_label"] = "Order / Reverse + Case Mutasyonu"
+    elif any(k in low for k in ("repetition", "repeat", "twice", "four times", "tekrar")):
+        cues["mutation_priority"] = "repeat,case"
+        cues["mutation_label"] = "Repetition (2x-4x) + Case Mutasyonu"
+    elif any(k in low for k in ("freak", "leet", "1337", "substitute")):
+        cues["mutation_priority"] = "leet,chained"
+        cues["mutation_label"] = "Freak / Tam Leetspeak Matrisi + Zincirli Mutasyon"
+    elif any(k in low for k in ("case mutation", "uppercase", "lowercase", "toggle", "capitalize")):
+        cues["mutation_priority"] = "case,chained"
+        cues["mutation_label"] = "Case + Zincirli Mutasyon"
+    elif any(k in low for k in ("border", "prefix", "suffix", "append", "prepend", "special char", "2-digit", "year")):
+        cues["mutation_priority"] = "border,chained"
+        cues["mutation_label"] = "Border (Rakam/Yil/Sembol Sinir) Mutasyonu"
+    elif any(k in low for k in ("combinator", "combine", "hyphen", "two words", "iki kelime")):
+        cues["combinator_hint"] = True
+        cues["summary"].append("Combinator / Iki kelime birlestirme onceligi aktif")
+
+    if cues["mutation_label"]:
+        cues["summary"].append(f"Mutasyon ipucu -> {cues['mutation_label']}")
+
+    return cues
 
 
 def analyze_hash_structure(hash_value):
-    """Hash'in salt icerip icermedigini ve ham uzunlugunu analiz eder."""
+    if MYSQL5_RE.fullmatch(hash_value):
+        return {
+            "salted": False,
+            "salt_type": "mysql5",
+            "raw_len": len(hash_value),
+            "salt_len": 0,
+            "is_hex": False,
+        }
+
+    if LDAP_HASH_RE.fullmatch(hash_value):
+        stype = "ldap_ssha" if hash_value.startswith("{SSHA}") else "ldap_sha"
+        return {
+            "salted": (stype == "ldap_ssha"),
+            "salt_type": stype,
+            "raw_len": len(hash_value),
+            "salt_len": 0,
+            "is_hex": False,
+        }
+
+    if JWT_RE.fullmatch(hash_value):
+        return {
+            "salted": True,
+            "salt_type": "jwt",
+            "raw_len": len(hash_value),
+            "salt_len": 0,
+            "is_hex": False,
+        }
+
+    if NETNTLM_RE.fullmatch(hash_value):
+        parts = hash_value.split(":")
+        stype = "netntlmv1" if (len(parts[3]) == 48 and len(parts[4]) == 48) else "netntlmv2"
+        return {
+            "salted": True,
+            "salt_type": stype,
+            "raw_len": len(hash_value),
+            "salt_len": len(parts[2]),
+            "is_hex": False,
+        }
+
     is_modular = hash_value.startswith(MODULAR_PREFIXES)
     has_colon_salt = (not is_modular) and (":" in hash_value)
 
@@ -275,47 +1592,177 @@ def analyze_hash_structure(hash_value):
     }
 
 
+def is_mode_compatible(mode_id, hash_value, info):
+    rule = MODE_STRUCT_RULES.get(mode_id)
+    if not rule:
+        return True
+    exp_len, req_colon_salt, exp_prefixes = rule
+
+    if exp_prefixes is not None:
+        stype = info.get("salt_type")
+        if stype in exp_prefixes:
+            return True
+        return any(hash_value.startswith(p) for p in exp_prefixes)
+
+    if info.get("salt_type") in ("modular", "jwt", "netntlmv1", "netntlmv2", "mysql5", "ldap_sha", "ldap_ssha"):
+        return False
+
+    if req_colon_salt is not None:
+        has_colon = (info.get("salt_type") == "hash:salt")
+        if req_colon_salt != has_colon:
+            return False
+
+    if exp_len is not None and info.get("raw_len") != exp_len:
+        return False
+
+    return True
+
+
+def filter_compatible_modes(mode_list, hash_value, info):
+    return [m for m in mode_list if is_mode_compatible(m[0], hash_value, info)]
+
+
 def sort_by_priority(modes):
     priority_map = {m_id: idx for idx, m_id in enumerate(PRIORITY_MODES)}
     return sorted(modes, key=lambda x: (priority_map.get(x[0], 9999), x[0]))
 
 
-def identify_hash(hash_value, info):
-    """hashcat --identify ile modlari bulur ve olasiliga gore siralar."""
-    try:
-        result = subprocess.run(
-            ["hashcat", "--identify", hash_value],
-            capture_output=True, text=True, timeout=20
-        )
-        output = result.stdout + "\n" + result.stderr
-    except subprocess.TimeoutExpired:
-        output = ""
+def identify_hash(hash_value, info, max_modes=5, preferred_modes=None, hard_lock=False, use_all_modes=False):
+    stype = info.get("salt_type")
+    if stype == "mysql5":
+        return [(300, "MySQL4.1/MySQL5", "Database Server")]
+    if stype == "ldap_sha":
+        return [(101, "nsldap, SHA-1(Base64)", "HTTP, SMTP, LDAP Server")]
+    if stype == "ldap_ssha":
+        return [(111, "nsldaps, SSHA-1(Base64)", "HTTP, SMTP, LDAP Server")]
+    if stype == "jwt":
+        return [(16500, "JWT (JSON Web Token)", "Network Protocols")]
+    if stype == "netntlmv2":
+        return [(5600, "NetNTLMv2", "Network Protocols")]
+    if stype == "netntlmv1":
+        return [(5500, "NetNTLMv1", "Network Protocols")]
+    if hash_value.startswith("$krb5tgs$"):
+        return [(13100, "Kerberos 5, etype 23, TGS-REP", "Network Protocols")]
+    if hash_value.startswith("$krb5asrep$"):
+        return [(18200, "Kerberos 5, etype 23, AS-REP", "Network Protocols")]
+    if hash_value.startswith("pbkdf2_sha256$"):
+        return [(10000, "Django (PBKDF2-SHA256)", "Framework")]
+    if hash_value.startswith("$apr1$"):
+        return [(1600, "Apache $apr1$ MD5", "HTTP, SMTP, LDAP Server")]
+    if hash_value.startswith(("$2a$", "$2b$", "$2x$", "$2y$", "$2$")):
+        return [(3200, "bcrypt", "Generic KDF")]
+    if hash_value.startswith("$6$"):
+        return [(1800, "sha512crypt", "Operating System")]
+    if hash_value.startswith("$5$"):
+        return [(7400, "sha256crypt", "Operating System")]
+    if hash_value.startswith("$1$"):
+        return [(500, "md5crypt", "Operating System")]
+    if hash_value.startswith(("$P$", "$H$")):
+        return [(400, "phpass", "Forums, CMS, E-Commerce")]
+
+    valid_pref = filter_compatible_modes(preferred_modes or [], hash_value, info)
+    if valid_pref and hard_lock:
+        return valid_pref[:1]
 
     modes = []
     seen = set()
-    for line in output.splitlines():
-        m = re.match(r"^\s*(\d{1,6})\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$", line)
-        if m:
-            mode_id = int(m.group(1))
-            if mode_id not in seen:
-                seen.add(mode_id)
-                modes.append((mode_id, m.group(2).strip(), m.group(3).strip()))
+    for pm in valid_pref:
+        if pm[0] not in seen:
+            seen.add(pm[0])
+            modes.append(pm)
 
-    if not modes and info["salt_type"] == "hash:salt" and info["is_hex"]:
-        modes = SALTED_FALLBACK_BY_LEN.get(info["raw_len"], [])
+    deterministic_used = False
+    if not use_all_modes:
+        if stype is None and info["is_hex"] and info["raw_len"] in RAW_FALLBACK_BY_LEN:
+            for m_id, m_name, m_cat in RAW_FALLBACK_BY_LEN[info["raw_len"]]:
+                if m_id not in seen:
+                    seen.add(m_id)
+                    modes.append((m_id, m_name, m_cat))
+            deterministic_used = True
+        elif stype == "hash:salt" and info["is_hex"] and info["raw_len"] in SALTED_FALLBACK_BY_LEN:
+            for m_id, m_name, m_cat in SALTED_FALLBACK_BY_LEN[info["raw_len"]]:
+                if m_id not in seen:
+                    seen.add(m_id)
+                    modes.append((m_id, m_name, m_cat))
+            deterministic_used = True
+
+    if not deterministic_used:
+        try:
+            result = subprocess.run(
+                ["hashcat", "--identify", hash_value],
+                capture_output=True, text=True, timeout=20
+            )
+            output = result.stdout + "\n" + result.stderr
+        except subprocess.TimeoutExpired:
+            output = ""
+
+        for line in output.splitlines():
+            m = re.match(r"^\s*(\d{1,6})\s*\|\s*([^|]+?)\s*\|\s*(.+?)\s*$", line)
+            if m:
+                mode_id = int(m.group(1))
+                if mode_id not in seen:
+                    seen.add(mode_id)
+                    modes.append((mode_id, m.group(2).strip(), m.group(3).strip()))
 
     if not modes:
         modes = RAW_FALLBACK_MODES
 
-    return sort_by_priority(modes)
+    pref_ids = {pm[0] for pm in valid_pref}
+    rest = sort_by_priority([m for m in modes if m[0] not in pref_ids])
+    sorted_modes = list(valid_pref) + rest
+
+    if max_modes and max_modes > 0:
+        return sorted_modes[:max_modes]
+    return sorted_modes
 
 
-def check_potfile(hash_file, mode_id):
-    if not os.path.isfile(POTFILE):
+def append_potfile(formatted_hash, plain):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    norm_h = normalize_potfile_hash(formatted_hash)
+    entry = f"{norm_h}:{plain}"
+    try:
+        if os.path.isfile(POTFILE):
+            with open(POTFILE, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.rstrip("\r\n") == entry:
+                        return
+        with open(POTFILE, "a", encoding="utf-8") as f:
+            f.write(entry + "\n")
+    except OSError:
+        pass
+
+
+def lookup_potfile_fast(formatted_hash, pot_path=POTFILE):
+    if not pot_path or not os.path.isfile(pot_path) or os.path.getsize(pot_path) == 0:
         return None
+    norm_h = normalize_potfile_hash(formatted_hash)
+    prefix_norm = norm_h + ":"
+    prefix_orig = formatted_hash + ":"
+    try:
+        with open(pot_path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.rstrip("\r\n")
+                if s.startswith(prefix_norm):
+                    return s[len(prefix_norm):]
+                if prefix_orig != prefix_norm and s.startswith(prefix_orig):
+                    return s[len(prefix_orig):]
+    except OSError:
+        pass
+    return None
+
+
+def check_potfile(hash_file, mode_id, formatted_hash=None, pot_path=POTFILE):
+    if not pot_path or not os.path.isfile(pot_path) or os.path.getsize(pot_path) == 0:
+        return None
+
+    if formatted_hash:
+        hit = lookup_potfile_fast(formatted_hash, pot_path)
+        if hit is not None:
+            return hit
+
     show = subprocess.run(
         ["hashcat", "-m", str(mode_id), hash_file, "--show",
-         "--outfile-format", "2", "--quiet", "--potfile-path", POTFILE],
+         "--outfile-format", "2", "--quiet", "--potfile-path", pot_path],
         capture_output=True, text=True
     )
     if show.returncode == 0 and show.stdout.strip():
@@ -323,18 +1770,676 @@ def check_potfile(hash_file, mode_id):
     return None
 
 
+# --- Anlik Python Dogrulama Cekirdekleri ---
+def _verify_jwt_python(jwt_token, candidates):
+    parts = jwt_token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        hdr_pad = parts[0] + "=" * (-len(parts[0]) % 4)
+        hdr = json.loads(base64.urlsafe_b64decode(hdr_pad).decode("utf-8", errors="ignore"))
+        alg = hdr.get("alg", "HS256")
+        digest_map = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}
+        digest_fn = digest_map.get(alg)
+        if not digest_fn:
+            return None
+        sig_pad = parts[2] + "=" * (-len(parts[2]) % 4)
+        target_sig = base64.urlsafe_b64decode(sig_pad)
+        signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+    except Exception:
+        return None
+
+    for w in candidates:
+        pw_b = w.encode("utf-8", errors="ignore")
+        if hmac.compare_digest(hmac.new(pw_b, signing_input, digest_fn).digest(), target_sig):
+            return w
+    return None
+
+
+def _verify_netntlmv2_python(hash_value, candidates):
+    parts = hash_value.split(":")
+    if len(parts) != 6:
+        return None
+    user, _, domain, srv_chal_hex, proof_hex, blob_hex = parts
+    try:
+        user_dom = (user.upper() + domain).encode("utf-16le")
+        chal_blob = bytes.fromhex(srv_chal_hex + blob_hex)
+        target_proof = bytes.fromhex(proof_hex)
+    except Exception:
+        return None
+
+    for w in candidates:
+        nt_hash = _md4_bytes(w.encode("utf-16le", errors="ignore"))
+        resp_key = hmac.new(nt_hash, user_dom, hashlib.md5).digest()
+        if hmac.compare_digest(hmac.new(resp_key, chal_blob, hashlib.md5).digest(), target_proof):
+            return w
+    return None
+
+
+def _verify_krb5tgs23_python(hash_value, candidates):
+    if not hash_value.startswith("$krb5tgs$23$"):
+        return None
+    parts = hash_value.split("$")
+    if len(parts) < 5:
+        return None
+    try:
+        checksum = bytes.fromhex(parts[-2])
+        edata2 = bytes.fromhex(parts[-1])
+        if len(checksum) != 16 or len(edata2) < 16:
+            return None
+    except Exception:
+        return None
+
+    usage_bytes = b"\x02\x00\x00\x00"
+    for w in candidates:
+        nt_hash = _md4_bytes(w.encode("utf-16le", errors="ignore"))
+        k1 = hmac.new(nt_hash, usage_bytes, hashlib.md5).digest()
+        k3 = hmac.new(k1, checksum, hashlib.md5).digest()
+        dec = _rc4_crypt(k3, edata2)
+        if hmac.compare_digest(hmac.new(k1, dec, hashlib.md5).digest(), checksum):
+            return w
+    return None
+
+
+def _verify_krb5asrep23_python(hash_value, candidates):
+    if not hash_value.startswith("$krb5asrep$23$"):
+        return None
+    body = hash_value[len("$krb5asrep$23$"):]
+    rest = body.split(":", 1)[1] if ":" in body else body
+    if "$" not in rest:
+        return None
+    chk_hex, ed_hex = rest.split("$", 1)
+    try:
+        checksum = bytes.fromhex(chk_hex)
+        edata2 = bytes.fromhex(ed_hex)
+        if len(checksum) != 16 or len(edata2) < 16:
+            return None
+    except Exception:
+        return None
+
+    usage_bytes = b"\x08\x00\x00\x00"
+    for w in candidates:
+        nt_hash = _md4_bytes(w.encode("utf-16le", errors="ignore"))
+        k1 = hmac.new(nt_hash, usage_bytes, hashlib.md5).digest()
+        k3 = hmac.new(k1, checksum, hashlib.md5).digest()
+        dec = _rc4_crypt(k3, edata2)
+        if hmac.compare_digest(hmac.new(k1, dec, hashlib.md5).digest(), checksum):
+            return w
+    return None
+
+
+def _verify_mysql5_python(hash_value, candidates):
+    if not MYSQL5_RE.fullmatch(hash_value):
+        return None
+    target_b = bytes.fromhex(hash_value[1:])
+    sha1 = hashlib.sha1
+    for w in candidates:
+        if sha1(sha1(w.encode("utf-8", errors="ignore")).digest()).digest() == target_b:
+            return w
+    return None
+
+
+def _verify_ldap_sha_python(hash_value, candidates):
+    if not hash_value.startswith("{SHA}"):
+        return None
+    try:
+        target_b = base64.b64decode(hash_value[5:])
+    except Exception:
+        return None
+    if len(target_b) != 20:
+        return None
+    sha1 = hashlib.sha1
+    for w in candidates:
+        if sha1(w.encode("utf-8", errors="ignore")).digest() == target_b:
+            return w
+    return None
+
+
+def _verify_ldap_ssha_python(hash_value, candidates):
+    if not hash_value.startswith("{SSHA}"):
+        return None
+    try:
+        raw = base64.b64decode(hash_value[6:])
+    except Exception:
+        return None
+    if len(raw) <= 20:
+        return None
+    target_b, salt_b = raw[:20], raw[20:]
+    sha1 = hashlib.sha1
+    for w in candidates:
+        if sha1(w.encode("utf-8", errors="ignore") + salt_b).digest() == target_b:
+            return w
+    return None
+
+
+def _verify_django_pbkdf2_python(hash_value, candidates):
+    parts = hash_value.split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return None
+    try:
+        iters = int(parts[1])
+        salt_b = parts[2].encode("utf-8")
+        target_b = base64.b64decode(parts[3])
+    except Exception:
+        return None
+    cap = max(35, min(500, 18_000_000 // max(iters, 1)))
+    checked = 0
+    for w in candidates:
+        if checked >= cap:
+            break
+        checked += 1
+        dk = hashlib.pbkdf2_hmac("sha256", w.encode("utf-8", errors="ignore"), salt_b, iters)
+        if hmac.compare_digest(dk, target_b):
+            return w
+    return None
+
+
+def _verify_md5crypt_python(hash_value, candidates, magic_bytes):
+    parts = hash_value.split("$")
+    if len(parts) != 4:
+        return None
+    salt_b = parts[2][:8].encode("utf-8", errors="ignore")
+    target_b = _decode_md5crypt_digest(parts[3])
+    if target_b is None:
+        return None
+
+    md5 = hashlib.md5
+    checked = 0
+    for w in candidates:
+        if checked >= 1500:
+            break
+        checked += 1
+        pw_b = w.encode("utf-8", errors="ignore")
+        pw_len = len(pw_b)
+        alt = md5(pw_b + salt_b + pw_b).digest()
+        ctx = md5(pw_b + magic_bytes + salt_b)
+        pl = pw_len
+        while pl > 0:
+            ctx.update(alt[:16 if pl > 16 else pl])
+            pl -= 16
+        i = pw_len
+        while i > 0:
+            ctx.update(b"\x00" if (i & 1) else pw_b[:1])
+            i >>= 1
+        final = ctx.digest()
+        for r in range(1000):
+            c = md5()
+            if r & 1:
+                c.update(pw_b)
+            else:
+                c.update(final)
+            if r % 3:
+                c.update(salt_b)
+            if r % 7:
+                c.update(pw_b)
+            if r & 1:
+                c.update(final)
+            else:
+                c.update(pw_b)
+            final = c.digest()
+        if final == target_b:
+            return w
+    return None
+
+
+_MASK_CHARSETS = {
+    "d": b"0123456789",
+    "l": b"abcdefghijklmnopqrstuvwxyz",
+    "u": b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+    "h": b"0123456789abcdef",
+    "H": b"0123456789ABCDEF",
+    "s": b" !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
+}
+
+
+def _parse_mask_tokens(mask):
+    tokens = []
+    i = 0
+    n = len(mask)
+    total_space = 1
+    while i < n:
+        ch = mask[i]
+        if ch == "?" and i + 1 < n:
+            nxt = mask[i + 1]
+            if nxt == "?":
+                tokens.append((True, b"?"))
+                i += 2
+            elif nxt in _MASK_CHARSETS:
+                cs = _MASK_CHARSETS[nxt]
+                tokens.append((False, cs))
+                total_space *= len(cs)
+                i += 2
+            else:
+                return None, 0
+        else:
+            b = ch.encode("utf-8")
+            if len(b) != 1:
+                return None, 0
+            tokens.append((True, b))
+            i += 1
+    return tokens, total_space
+
+
+def python_fast_mask_precheck(hash_value, info, modes, masks, use_cache=True):
+    """
+    <= 200K (MD4/NTLM <= 100K) kombinasyonlu bitisik veya parcali maskeleri
+    (?d, ?l, ?u, ?h, ?H, ?s) Hashcat baslatmadan dogrudan Python'da kirar.
+    """
+    if not masks or info.get("salt_type") not in (None, "hash:salt"):
+        return None
+
+    supported = {0, 100, 900, 1000, 1400, 1700, 2600, 4500, 10, 20, 110, 120, 1410, 1420}
+    target_modes = [m for m in modes if m[0] in supported]
+    if not target_modes:
+        return None
+
+    stype = info.get("salt_type")
+    try:
+        if stype == "hash:salt":
+            raw_part, salt_part = hash_value.split(":", 1)
+            target_bytes = bytes.fromhex(raw_part)
+            salt_b = salt_part.encode("utf-8", errors="ignore")
+        else:
+            target_bytes = bytes.fromhex(hash_value)
+            salt_b = b""
+    except ValueError:
+        return None
+
+    for mask in masks:
+        tokens, total_space = _parse_mask_tokens(mask)
+        if not tokens or total_space <= 1:
+            continue
+
+        template = bytearray(len(tokens))
+        positions = []
+        charsets = []
+        for idx, (is_lit, val) in enumerate(tokens):
+            if is_lit:
+                template[idx] = val[0]
+            else:
+                positions.append(idx)
+                charsets.append(tuple(val))
+
+        if not positions:
+            continue
+
+        for mode_id, mode_name, _ in target_modes:
+            cap = 100000 if (mode_id in (900, 1000) and not _MD4_NATIVE) else 200000
+            if total_space > cap:
+                continue
+
+            if mode_id == 1000 and stype is None:
+                u16_buf = bytearray(len(tokens) * 2)
+                for idx, (is_lit, val) in enumerate(tokens):
+                    if is_lit:
+                        u16_buf[idx * 2] = val[0]
+                u16_pos = [p * 2 for p in positions]
+                for combo in itertools.product(*charsets):
+                    for pos, ch_b in zip(u16_pos, combo):
+                        u16_buf[pos] = ch_b
+                    if _md4_bytes(u16_buf) == target_bytes:
+                        plain = bytes(u16_buf).decode("utf-16le")
+                        if use_cache:
+                            append_potfile(format_hash_for_mode(hash_value, mode_id), plain)
+                        return mode_id, mode_name, plain, mask
+                continue
+
+            if mode_id == 900 and stype is None:
+                buf = bytearray(template)
+                for combo in itertools.product(*charsets):
+                    for pos, ch_b in zip(positions, combo):
+                        buf[pos] = ch_b
+                    if _md4_bytes(buf) == target_bytes:
+                        plain = buf.decode("utf-8")
+                        if use_cache:
+                            append_potfile(format_hash_for_mode(hash_value, mode_id), plain)
+                        return mode_id, mode_name, plain, mask
+                continue
+
+            if mode_id in (2600, 4500) and stype is None:
+                hfn = hashlib.md5 if mode_id == 2600 else hashlib.sha1
+                buf = bytearray(template)
+                for combo in itertools.product(*charsets):
+                    for pos, ch_b in zip(positions, combo):
+                        buf[pos] = ch_b
+                    if hfn(hfn(buf).hexdigest().encode("ascii")).digest() == target_bytes:
+                        plain = buf.decode("utf-8")
+                        if use_cache:
+                            append_potfile(format_hash_for_mode(hash_value, mode_id), plain)
+                        return mode_id, mode_name, plain, mask
+                continue
+
+            hash_fn_map = {
+                0: hashlib.md5, 10: hashlib.md5, 20: hashlib.md5,
+                100: hashlib.sha1, 110: hashlib.sha1, 120: hashlib.sha1,
+                1400: hashlib.sha256, 1410: hashlib.sha256, 1420: hashlib.sha256,
+                1700: hashlib.sha512,
+            }
+            hfn = hash_fn_map.get(mode_id)
+            if not hfn:
+                continue
+
+            buf = bytearray(template)
+            if stype is None:
+                for combo in itertools.product(*charsets):
+                    for pos, ch_b in zip(positions, combo):
+                        buf[pos] = ch_b
+                    if hfn(buf).digest() == target_bytes:
+                        plain = buf.decode("utf-8")
+                        if use_cache:
+                            append_potfile(format_hash_for_mode(hash_value, mode_id), plain)
+                        return mode_id, mode_name, plain, mask
+            else:
+                salt_first = mode_id in (20, 120, 1420)
+                for combo in itertools.product(*charsets):
+                    for pos, ch_b in zip(positions, combo):
+                        buf[pos] = ch_b
+                    payload = (salt_b + buf) if salt_first else (buf + salt_b)
+                    if hfn(payload).digest() == target_bytes:
+                        plain = buf.decode("utf-8")
+                        if use_cache:
+                            append_potfile(format_hash_for_mode(hash_value, mode_id), plain)
+                        return mode_id, mode_name, plain, mask
+
+    return None
+
+
+_LEET_TABLE_1 = str.maketrans("aeiostAEIOST", "@310$7@310$7")
+_LEET_TABLE_2 = str.maketrans("aeiostAEIOST", "431057431057")
+
+
+def _build_username_candidates(username):
+    """SAM/AD/Shadow kullanici adindan ~180 yuksek olasilikli turev uretir."""
+    if not username or len(username) < 2:
+        return []
+    u = username.strip()
+    ul = u.lower()
+    uc = ul.capitalize()
+    uu = ul.upper()
+    out = [u, ul, uc, uu, ul[::-1], uc[::-1]]
+
+    l1 = ul.translate(_LEET_TABLE_1)
+    l2 = ul.translate(_LEET_TABLE_2)
+    for lv in (l1, l2):
+        if lv != ul:
+            out.extend([lv, lv.capitalize(), lv + "1", lv + "!", lv.capitalize() + "1", lv.capitalize() + "!"])
+
+    suffixes = (
+        "1", "!", "12", "123", "1234", "123!", "1!", "!1", "@", "@123", "01", "99", "!@#",
+        "2020", "2021", "2022", "2023", "2024", "2025", "2026", "2027",
+        "2020!", "2021!", "2022!", "2023!", "2024!", "2025!", "2026!", "2027!",
+        "@2024", "@2025", "@2026", "_2024", "_2025", "_2026",
+    )
+    for base in (ul, uc):
+        for suf in suffixes:
+            out.append(base + suf)
+    return list(dict.fromkeys(out))
+
+
+def _iter_fast_mutations(words, mutation_priority):
+    cats = set(c.strip().lower() for c in mutation_priority.split(",") if c.strip())
+    for w in words:
+        if not w:
+            continue
+        if "reverse" in cats:
+            rw = w[::-1]
+            yield rw
+            yield rw.capitalize()
+            yield rw.upper()
+            yield rw + "1"
+            yield rw + "!"
+        if "repeat" in cats:
+            yield w * 2
+            yield w * 3
+            yield w * 4
+            cw = w.capitalize()
+            yield cw * 2
+        if "case" in cats:
+            yield w.capitalize()
+            yield w.upper()
+            yield w.swapcase()
+        if "leet" in cats:
+            l1 = w.translate(_LEET_TABLE_1)
+            l2 = w.translate(_LEET_TABLE_2)
+            if l1 != w:
+                yield l1
+                yield l1.capitalize()
+            if l2 != w and l2 != l1:
+                yield l2
+                yield l2.capitalize()
+        if "border" in cats:
+            cw = w.capitalize()
+            for suf in ("1", "!", "123", "2024", "2025", "2026", "01", "99", "@"):
+                yield w + suf
+                yield cw + suf
+
+
+def _match_candidates_for_mode(mode_id, hash_value, stype, candidates):
+    if mode_id == 300 and stype == "mysql5":
+        return _verify_mysql5_python(hash_value, candidates)
+    if mode_id == 101 and stype == "ldap_sha":
+        return _verify_ldap_sha_python(hash_value, candidates)
+    if mode_id == 111 and stype == "ldap_ssha":
+        return _verify_ldap_ssha_python(hash_value, candidates)
+    if mode_id == 10000 and hash_value.startswith("pbkdf2_sha256$"):
+        return _verify_django_pbkdf2_python(hash_value, candidates)
+    if mode_id == 1600 and hash_value.startswith("$apr1$"):
+        return _verify_md5crypt_python(hash_value, candidates, b"$apr1$")
+    if mode_id == 500 and hash_value.startswith("$1$"):
+        return _verify_md5crypt_python(hash_value, candidates, b"$1$")
+    if mode_id == 16500 and stype == "jwt":
+        return _verify_jwt_python(hash_value, candidates)
+    if mode_id == 5600 and stype == "netntlmv2":
+        return _verify_netntlmv2_python(hash_value, candidates)
+    if mode_id == 13100 and hash_value.startswith("$krb5tgs$23$"):
+        return _verify_krb5tgs23_python(hash_value, candidates)
+    if mode_id == 18200 and hash_value.startswith("$krb5asrep$23$"):
+        return _verify_krb5asrep23_python(hash_value, candidates)
+
+    if stype == "hash:salt":
+        raw_part, salt_part = hash_value.split(":", 1)
+        try:
+            target_b = bytes.fromhex(raw_part)
+        except ValueError:
+            return None
+        salt_b = salt_part.encode("utf-8", errors="ignore")
+
+        for w in candidates:
+            pw_b = w.encode("utf-8", errors="ignore")
+            if mode_id == 10:
+                d = hashlib.md5(pw_b + salt_b).digest()
+            elif mode_id == 20:
+                d = hashlib.md5(salt_b + pw_b).digest()
+            elif mode_id == 50:
+                d = hmac.new(pw_b, salt_b, hashlib.md5).digest()
+            elif mode_id == 60:
+                d = hmac.new(salt_b, pw_b, hashlib.md5).digest()
+            elif mode_id == 110:
+                d = hashlib.sha1(pw_b + salt_b).digest()
+            elif mode_id == 120:
+                d = hashlib.sha1(salt_b + pw_b).digest()
+            elif mode_id == 150:
+                d = hmac.new(pw_b, salt_b, hashlib.sha1).digest()
+            elif mode_id == 160:
+                d = hmac.new(salt_b, pw_b, hashlib.sha1).digest()
+            elif mode_id == 1410:
+                d = hashlib.sha256(pw_b + salt_b).digest()
+            elif mode_id == 1420:
+                d = hashlib.sha256(salt_b + pw_b).digest()
+            elif mode_id == 1450:
+                d = hmac.new(pw_b, salt_b, hashlib.sha256).digest()
+            elif mode_id == 1460:
+                d = hmac.new(salt_b, pw_b, hashlib.sha256).digest()
+            elif mode_id == 1710:
+                d = hashlib.sha512(pw_b + salt_b).digest()
+            elif mode_id == 1720:
+                d = hashlib.sha512(salt_b + pw_b).digest()
+            elif mode_id == 1750:
+                d = hmac.new(pw_b, salt_b, hashlib.sha512).digest()
+            elif mode_id == 1760:
+                d = hmac.new(salt_b, pw_b, hashlib.sha512).digest()
+            else:
+                return None
+            if d == target_b:
+                return w
+        return None
+
+    if stype is None:
+        try:
+            target_b = bytes.fromhex(hash_value)
+        except ValueError:
+            return None
+
+        if mode_id == 0:
+            md5 = hashlib.md5
+            for w in candidates:
+                if md5(w.encode("utf-8", errors="ignore")).digest() == target_b:
+                    return w
+        elif mode_id == 2600:
+            md5 = hashlib.md5
+            for w in candidates:
+                if md5(md5(w.encode("utf-8", errors="ignore")).hexdigest().encode("ascii")).digest() == target_b:
+                    return w
+        elif mode_id == 100:
+            sha1 = hashlib.sha1
+            for w in candidates:
+                if sha1(w.encode("utf-8", errors="ignore")).digest() == target_b:
+                    return w
+        elif mode_id == 4500:
+            sha1 = hashlib.sha1
+            for w in candidates:
+                if sha1(sha1(w.encode("utf-8", errors="ignore")).hexdigest().encode("ascii")).digest() == target_b:
+                    return w
+        elif mode_id == 1400:
+            sha256 = hashlib.sha256
+            for w in candidates:
+                if sha256(w.encode("utf-8", errors="ignore")).digest() == target_b:
+                    return w
+        elif mode_id == 1700:
+            sha512 = hashlib.sha512
+            for w in candidates:
+                if sha512(w.encode("utf-8", errors="ignore")).digest() == target_b:
+                    return w
+        elif mode_id == 1000:
+            for w in candidates:
+                if _md4_bytes(w.encode("utf-16le", errors="ignore")) == target_b:
+                    return w
+        elif mode_id == 900:
+            for w in candidates:
+                if _md4_bytes(w.encode("utf-8", errors="ignore")) == target_b:
+                    return w
+        elif mode_id == 17400:
+            fn = hashlib.sha3_256
+            for w in candidates:
+                if fn(w.encode("utf-8", errors="ignore")).digest() == target_b:
+                    return w
+        elif mode_id == 17600:
+            fn = hashlib.sha3_512
+            for w in candidates:
+                if fn(w.encode("utf-8", errors="ignore")).digest() == target_b:
+                    return w
+        elif mode_id == 600:
+            fn = hashlib.blake2b
+            for w in candidates:
+                if fn(w.encode("utf-8", errors="ignore"), digest_size=64).digest() == target_b:
+                    return w
+        elif mode_id == 31000:
+            fn = hashlib.blake2s
+            for w in candidates:
+                if fn(w.encode("utf-8", errors="ignore"), digest_size=32).digest() == target_b:
+                    return w
+    return None
+
+
+def python_fast_precheck(hash_value, info, modes, candidate_wordlists, use_cache=True, mutation_priority=None, username=None):
+    """
+    Bos parola + kullanici adi turevleri + RAM onbellekli Top-25K + kurumsal cekirdekler + baglam mutasyon motoru.
+    """
+    supported_py_modes = {
+        0, 100, 101, 111, 300, 500, 900, 1000, 1400, 1600, 1700, 2600, 4500,
+        10000, 17400, 17600, 600, 31000,
+        10, 20, 50, 60, 110, 120, 150, 160,
+        1410, 1420, 1450, 1460, 1710, 1720, 1750, 1760,
+        5600, 13100, 18200, 16500,
+    }
+
+    py_modes = [m for m in modes if m[0] in supported_py_modes]
+    if not py_modes:
+        return None
+
+    stype = info.get("salt_type")
+
+    # 0. Bos parola kontrolu (yavas PBKDF2/md5crypt haric 0.000 sn)
+    if py_modes[0][0] not in (500, 1600, 10000):
+        for mode_id, mode_name, _ in py_modes:
+            if mode_id in (500, 1600, 10000):
+                continue
+            hit = _match_candidates_for_mode(mode_id, hash_value, stype, [""])
+            if hit is not None:
+                if use_cache:
+                    append_potfile(format_hash_for_mode(hash_value, mode_id), hit)
+                return mode_id, mode_name, hit, "Anlik Bos Parola Kontrolu"
+
+    # 1. Kullanici adi turevleri (PBKDF2'de yalnizca ilk 10 temel turev)
+    if username:
+        user_cands = _build_username_candidates(username)
+        if py_modes[0][0] == 10000:
+            user_cands = user_cands[:10]
+        if user_cands:
+            m_id, m_name, _ = py_modes[0]
+            hit = _match_candidates_for_mode(m_id, hash_value, stype, user_cands)
+            if hit is not None:
+                if use_cache:
+                    append_potfile(format_hash_for_mode(hash_value, m_id), hit)
+                return m_id, m_name, hit, f"Kullanici Adi Turev Tarama (user: {username})"
+
+    uses_pure_md4 = (not _MD4_NATIVE) and any(m[0] in (900, 1000, 5600, 13100, 18200) for m in py_modes)
+    if py_modes[0][0] == 10000:
+        word_cap = 500
+    elif py_modes[0][0] in (500, 1600):
+        word_cap = 1500
+    elif uses_pure_md4:
+        word_cap = 10000
+    else:
+        word_cap = 25000
+
+    candidates = []
+    seen_w = set()
+    for wl_path in candidate_wordlists:
+        for w in load_wordlist_prefix_cached(wl_path, word_cap):
+            if w not in seen_w:
+                seen_w.add(w)
+                candidates.append(w)
+
+    if not candidates:
+        return None
+
+    # 2. Ham aday taramasi
+    for mode_id, mode_name, _ in py_modes:
+        hit = _match_candidates_for_mode(mode_id, hash_value, stype, candidates)
+        if hit is not None:
+            if use_cache:
+                append_potfile(format_hash_for_mode(hash_value, mode_id), hit)
+            return mode_id, mode_name, hit, "Hizli On-Tarama (Top-25K / Kurumsal Cekirdek)"
+
+    # 3. Baglamda mutasyon ipucu varsa birincil modda anlik Python mutasyon taramasi
+    if mutation_priority and py_modes and py_modes[0][0] not in (500, 1600, 10000):
+        m_id, m_name, _ = py_modes[0]
+        mut_cap = 2000 if (m_id in (900, 1000, 5600, 13100, 18200) and not _MD4_NATIVE) else 10000
+        mut_iter = _iter_fast_mutations(candidates[:mut_cap], mutation_priority)
+        hit = _match_candidates_for_mode(m_id, hash_value, stype, mut_iter)
+        if hit is not None:
+            if use_cache:
+                append_potfile(format_hash_for_mode(hash_value, m_id), hit)
+            return m_id, m_name, hit, f"Hizli On-Tarama + Mutasyon ({mutation_priority})"
+
+    return None
+
+
 def run_hashcat_interactive(cmd, mode_start_time):
-    """
-    Hashcat'i PTY ile calistirir; kullanici Enter'a bastiginda canlı ilerleme yuzdesini gosterir.
-    """
     master_fd, slave_fd = pty.openpty()
     output_lines = []
-    status_state = {
-        "progress": None,
-        "speed": None,
-        "eta": None,
-        "status": None,
-    }
+    status_state = {"progress": None, "speed": None, "eta": None, "status": None}
     status_event = threading.Event()
     lock = threading.Lock()
 
@@ -438,61 +2543,111 @@ def run_hashcat_interactive(cmd, mode_start_time):
             pass
 
 
-def try_crack(hash_value, mode_id, wordlist, rule_path=None, force=False, use_opt=True):
+def try_crack(hash_value, mode_id, attack_spec, force=False, use_opt=True, check_cache=True, wordlist_override=None):
     os.makedirs(CONFIG_DIR, exist_ok=True)
+    formatted_hash = format_hash_for_mode(hash_value, mode_id)
 
     with tempfile.NamedTemporaryFile(mode="w", suffix=".hash", delete=False) as f:
-        f.write(hash_value.strip() + "\n")
+        f.write(formatted_hash + "\n")
         hash_file = f.name
 
-    try:
-        # 1. Once potfile icinde zaten kirilmis mi diye anlik kontrol et
-        cached = check_potfile(hash_file, mode_id)
-        if cached is not None:
-            return cached, True, None
+    cold_pot_file = None
+    if check_cache:
+        active_pot = POTFILE
+    else:
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".pot", delete=False) as pf:
+            cold_pot_file = pf.name
+        active_pot = cold_pot_file
 
-        # 2. Hashcat saldirisini baslat (-O -w 3 hizlandirmali)
-        def build_cmd(enable_opt):
+    try:
+        if check_cache:
+            cached = check_potfile(hash_file, mode_id, formatted_hash, POTFILE)
+            if cached is not None:
+                return cached, True, None, False
+
+        atype = attack_spec["type"]
+        wl_to_use = wordlist_override or attack_spec.get("wordlist")
+
+        def build_cmd(enable_opt, fast_startup=True):
             cmd = [
-                "hashcat", "-m", str(mode_id), "-a", "0",
-                hash_file, wordlist,
-                "--potfile-path", POTFILE,
+                "hashcat", "-m", str(mode_id),
+                "--potfile-path", active_pot,
                 "-w", "3",
             ]
+            if fast_startup:
+                cmd.extend(["--self-test-disable", "--hwmon-disable"])
             if enable_opt:
                 cmd.append("-O")
-            if rule_path:
-                cmd.extend(["-r", rule_path])
             if force:
                 cmd.append("--force")
+
+            if atype == "straight":
+                cmd.extend(["-a", "0", hash_file, wl_to_use])
+                for r_path in attack_spec.get("rules", []):
+                    cmd.extend(["-r", r_path])
+
+            elif atype == "combinator":
+                cmd.extend(["-a", "1", hash_file, wl_to_use, attack_spec["wordlist2"]])
+                sep = attack_spec.get("sep")
+                if sep:
+                    j_rule = "".join(f"${ch}" for ch in sep)
+                    cmd.extend(["-j", j_rule])
+
+            elif atype == "mask":
+                cmd.extend(["-a", "3", hash_file, attack_spec["mask"]])
+                if attack_spec.get("increment"):
+                    cmd.append("--increment")
+                    if attack_spec.get("inc_min"):
+                        cmd.extend(["--increment-min", str(attack_spec["inc_min"])])
+                    if attack_spec.get("inc_max"):
+                        cmd.extend(["--increment-max", str(attack_spec["inc_max"])])
+
+            elif atype == "hybrid_post":
+                cmd.extend(["-a", "6", hash_file, wl_to_use, attack_spec["mask"]])
+                if attack_spec.get("increment"):
+                    cmd.append("--increment")
+
+            elif atype == "hybrid_pre":
+                cmd.extend(["-a", "7", hash_file, attack_spec["mask"], wl_to_use])
+                if attack_spec.get("increment"):
+                    cmd.append("--increment")
+
             return cmd
 
         mode_start = time.time()
-        rc, combined_err = run_hashcat_interactive(build_cmd(use_opt), mode_start)
+        rc, combined_err = run_hashcat_interactive(build_cmd(use_opt, True), mode_start)
 
-        # -O (Optimized Kernel) uyumsuzlugu olursa -O olmadan otomatik tekrar dene
+        if rc not in (0, 1) and ("unrecognized option" in combined_err or "Invalid argument" in combined_err):
+            rc, combined_err = run_hashcat_interactive(build_cmd(use_opt, False), mode_start)
+
         if use_opt and rc not in (0, 1) and (
-            "Kernel" in combined_err or "Cannot convert" in combined_err or "max password length" in combined_err
+            "Kernel" in combined_err
+            or "Cannot convert" in combined_err
+            or "max password length" in combined_err
+            or "Integer overflow" in combined_err
         ):
-            rc, combined_err = run_hashcat_interactive(build_cmd(False), mode_start)
+            rc, combined_err = run_hashcat_interactive(build_cmd(False, True), mode_start)
 
-        ignore_phrases = (
+        format_err_phrases = (
             "No hashes loaded",
             "Token length exception",
+            "Line-length exception",
             "Separator unmatched",
             "Salt-length exception",
             "Signature unmatched",
         )
         if rc not in (0, 1):
-            if any(p in combined_err for p in ignore_phrases) or rc == 255:
-                return None, False, None
-            return None, False, combined_err or f"Bilinmeyen hashcat hatasi (kod {rc})"
+            if any(p in combined_err for p in format_err_phrases) or rc == 255:
+                return None, False, None, True
+            return None, False, combined_err or f"Bilinmeyen hashcat hatasi (kod {rc})", False
 
-        plain = check_potfile(hash_file, mode_id)
-        return plain, False, None
+        plain = check_potfile(hash_file, mode_id, formatted_hash, active_pot)
+        return plain, False, None, False
     finally:
         if os.path.exists(hash_file):
             os.unlink(hash_file)
+        if cold_pot_file and os.path.exists(cold_pot_file):
+            os.unlink(cold_pot_file)
 
 
 def show_history():
@@ -508,119 +2663,686 @@ def show_history():
         parts = line.rsplit(":", 1)
         if len(parts) == 2:
             h, pw = parts
-            print(f"  {C.DIM}{idx:>2}.{C.RESET} {h}  {C.GREEN}->{C.RESET}  {C.BOLD}{pw}{C.RESET}")
+            pw_disp = '"" (Bos parola)' if pw == "" else pw
+            print(f"  {C.DIM}{idx:>2}.{C.RESET} {h}  {C.GREEN}->{C.RESET}  {C.BOLD}{pw_disp}{C.RESET}")
         else:
             print(f"  {C.DIM}{idx:>2}.{C.RESET} {line}")
     print()
 
 
-def process_single_hash(raw_target, wordlist, args):
-    raw_target = raw_target.strip()
-    if not raw_target:
+def format_plain_display(plain):
+    return '"" (Bos parola)' if plain == "" else plain
+
+
+def build_smart_plan_for_task(args, default_wordlist, cues, primary_mode_id, temp_files):
+    is_slow_mode = (primary_mode_id in SLOW_MODES) and (not args.deep)
+
+    if args.mask:
+        return default_wordlist, None, [{
+            "name": f"Manuel Mask Saldirisi ({args.mask})",
+            "spec": {
+                "type": "mask",
+                "mask": args.mask,
+                "increment": args.increment,
+                "inc_min": args.inc_min,
+                "inc_max": args.inc_max,
+            },
+            "primary_only": False,
+            "is_full_straight": False,
+        }]
+
+    if args.combine:
+        wl2 = resolve_wordlist(args.combine)
+        sep_note = f" | Ayirici: '{args.sep}'" if args.sep else ""
+        return default_wordlist, None, [{
+            "name": f"Combinator ({os.path.basename(default_wordlist)} + {os.path.basename(wl2)}{sep_note})",
+            "spec": {
+                "type": "combinator",
+                "wordlist": default_wordlist,
+                "wordlist2": wl2,
+                "sep": args.sep,
+            },
+            "primary_only": False,
+            "is_full_straight": False,
+        }]
+
+    if args.hybrid:
+        return default_wordlist, None, [{
+            "name": f"Hybrid Wordlist+Mask ({os.path.basename(default_wordlist)} + {args.hybrid})",
+            "spec": {
+                "type": "hybrid_post",
+                "wordlist": default_wordlist,
+                "mask": args.hybrid,
+                "increment": args.increment,
+            },
+            "primary_only": False,
+            "is_full_straight": False,
+        }]
+
+    if args.hybrid_pre:
+        return default_wordlist, None, [{
+            "name": f"Hybrid Mask+Wordlist ({args.hybrid_pre} + {os.path.basename(default_wordlist)})",
+            "spec": {
+                "type": "hybrid_pre",
+                "wordlist": default_wordlist,
+                "mask": args.hybrid_pre,
+                "increment": args.increment,
+            },
+            "primary_only": False,
+            "is_full_straight": False,
+        }]
+
+    base_wl = default_wordlist
+    if not args.wordlist and cues["wordlist_hint"]:
+        base_wl = cues["wordlist_hint"]
+
+    dynamic_wl = None
+    explicit_dynamic = False
+
+    if args.seed:
+        dynamic_wl, cnt = build_seed_wordlist(args.seed)
+        temp_files.append(dynamic_wl)
+        explicit_dynamic = True
+        print(f"{C.CYAN}[*]{C.RESET} Dinamik Seed Sozlugu: {C.BOLD}{cnt}{C.RESET} temel varyasyon uretildi.")
+    elif args.scrape:
+        dynamic_wl, cnt = scrape_url_wordlist(args.scrape, min_len=args.min_len)
+        if dynamic_wl:
+            temp_files.append(dynamic_wl)
+            explicit_dynamic = True
+            print(f"{C.CYAN}[*]{C.RESET} Web Kaziyici ({args.scrape}): {C.BOLD}{cnt}{C.RESET} kelime cikarildi.")
+    elif cues["url"]:
+        dynamic_wl, cnt = scrape_url_wordlist(cues["url"], min_len=args.min_len)
+        if dynamic_wl:
+            temp_files.append(dynamic_wl)
+            print(f"{C.CYAN}[*]{C.RESET} Otomatik Web Kazima ({cues['url']}): {C.BOLD}{cnt}{C.RESET} kelime cikarildi.")
+    elif cues["seed"]:
+        dynamic_wl, cnt = build_seed_wordlist(cues["seed"])
+        temp_files.append(dynamic_wl)
+        print(f"{C.CYAN}[*]{C.RESET} Otomatik Seed Sozlugu ('{cues['seed']}'): {C.BOLD}{cnt}{C.RESET} varyasyon uretildi.")
+
+    active_wl = dynamic_wl if explicit_dynamic else base_wl
+
+    if args.mutate or args.resolved_rules:
+        rules = list(args.resolved_rules)
+        if args.mutate:
+            r_path, _, _ = generate_mutation_rules(args.mutate)
+            rules.append(r_path)
+        return active_wl, dynamic_wl, [{
+            "name": f"Ozel Kural/Mutasyon Saldirisi ({args.mutate or 'harici rule'})",
+            "spec": {"type": "straight", "wordlist": active_wl, "rules": rules},
+            "primary_only": True,
+            "is_full_straight": False,
+        }]
+
+    if args.fast:
+        return active_wl, dynamic_wl, [{
+            "name": "Hizli Tek Gecis: Duz Wordlist (-a 0)",
+            "spec": {"type": "straight", "wordlist": active_wl, "rules": []},
+            "primary_only": False,
+            "is_full_straight": True,
+        }]
+
+    stages = []
+
+    mut_wl = active_wl
+    mut_scope = "Tam Liste"
+    if not args.deep and not explicit_dynamic:
+        top_1m, top_1m_cnt, _ = build_top_slice_wordlist(active_wl, limit=1000000)
+        if top_1m and top_1m_cnt >= 1000000:
+            mut_wl = top_1m
+            mut_scope = "Top-1M"
+
+    for m_str in cues["masks"]:
+        is_generic_pin = cues["generic_pin"] and (m_str == "?d?d?d?d?d?d")
+        stages.append({
+            "name": f"Baglam Mask Saldirisi ({m_str})",
+            "spec": {
+                "type": "mask",
+                "mask": m_str,
+                "increment": is_generic_pin,
+                "inc_min": 4 if is_generic_pin else None,
+                "inc_max": 6 if is_generic_pin else None,
+            },
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    if dynamic_wl:
+        all_dyn_rule, _, _ = generate_mutation_rules("all")
+        stages.append({
+            "name": "Hedef Sozluk (Duz + Tam CTF Mutasyonlari)",
+            "spec": {"type": "straight", "wordlist": dynamic_wl, "rules": [all_dyn_rule]},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    comb_limit = 5000 if cues["combinator_hint"] else 2500
+    top_slice, slice_cnt, _ = build_top_slice_wordlist(active_wl, limit=comb_limit, max_word_len=16)
+    if cues["combinator_hint"] and top_slice and not is_slow_mode:
+        stages.append({
+            "name": f"Oncelikli Combinator (ilk {slice_cnt} kelime - bitisik)",
+            "spec": {"type": "combinator", "wordlist": top_slice, "wordlist2": top_slice, "sep": None},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+        stages.append({
+            "name": f"Oncelikli Combinator (ilk {slice_cnt} kelime - '-' ayiricili)",
+            "spec": {"type": "combinator", "wordlist": top_slice, "wordlist2": top_slice, "sep": "-"},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    stages.append({
+        "name": f"Duz Wordlist ({os.path.basename(active_wl)})",
+        "spec": {"type": "straight", "wordlist": active_wl, "rules": []},
+        "primary_only": False,
+        "is_full_straight": True,
+    })
+
+    if is_slow_mode:
+        hot_10k, h10_cnt, _ = build_top_slice_wordlist(active_wl, limit=10000)
+        best64 = find_rule_file("best64.rule")
+        if hot_10k and not explicit_dynamic:
+            if best64:
+                stages.append({
+                    "name": f"Hizli Yavas-Mod Blitz: Hot-{h10_cnt // 1000}K + best64.rule",
+                    "spec": {"type": "straight", "wordlist": hot_10k, "rules": [best64]},
+                    "primary_only": True,
+                    "is_full_straight": False,
+                })
+            else:
+                lite_rule, lite_cnt, _ = generate_mutation_rules("case,reverse")
+                stages.append({
+                    "name": f"Hizli Yavas-Mod Blitz: Hot-{h10_cnt // 1000}K ({lite_cnt} kural)",
+                    "spec": {"type": "straight", "wordlist": hot_10k, "rules": [lite_rule]},
+                    "primary_only": True,
+                    "is_full_straight": False,
+                })
+        return active_wl, dynamic_wl, stages
+
+    hot_100k, hot_cnt, _ = build_top_slice_wordlist(active_wl, limit=100000)
+    all_rule, all_cnt, _ = generate_mutation_rules("all")
+    if hot_100k and not explicit_dynamic:
+        hot_label = f"Hot-{hot_cnt // 1000}K" if hot_cnt >= 1000 else f"Hot-{hot_cnt}"
+        stages.append({
+            "name": f"{hot_label} Blitz: Tum CTF Mutasyonlari & Tam Leet ({all_cnt} kural)",
+            "spec": {"type": "straight", "wordlist": hot_100k, "rules": [all_rule]},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    if cues["mutation_priority"]:
+        prio_rule, r_cnt, _ = generate_mutation_rules(cues["mutation_priority"])
+        stages.append({
+            "name": f"{mut_scope} Baglam Saldirisi: {cues['mutation_label']} ({r_cnt} kural)",
+            "spec": {"type": "straight", "wordlist": mut_wl, "rules": [prio_rule]},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    best64 = find_rule_file("best64.rule")
+    if best64:
+        stages.append({
+            "name": f"{mut_scope} Sistem Kural Paketi (best64.rule)",
+            "spec": {"type": "straight", "wordlist": mut_wl, "rules": [best64]},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    if top_slice and not cues["combinator_hint"]:
+        stages.append({
+            "name": f"Hizli 2-Kelime Combinator (ilk {slice_cnt} kelime - bitisik)",
+            "spec": {"type": "combinator", "wordlist": top_slice, "wordlist2": top_slice, "sep": None},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+        stages.append({
+            "name": f"Hizli 2-Kelime Combinator (ilk {slice_cnt} kelime - '-' ayiricili)",
+            "spec": {"type": "combinator", "wordlist": top_slice, "wordlist2": top_slice, "sep": "-"},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    if not cues["mutation_priority"]:
+        core_rule, core_cnt, _ = generate_mutation_rules("reverse,repeat,case,leet,chained")
+        stages.append({
+            "name": f"{mut_scope} Yapisal Mutasyonlar (reverse/repeat/case/leet - {core_cnt} kural)",
+            "spec": {"type": "straight", "wordlist": mut_wl, "rules": [core_rule]},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    if args.deep or primary_mode_id in (0, 100, 900, 1000, 1400):
+        border_rule, border_cnt, _ = generate_mutation_rules("border")
+        stages.append({
+            "name": f"{mut_scope} Border Mutasyonlari (rakam/yil/sembol ekleme - {border_cnt} kural)",
+            "spec": {"type": "straight", "wordlist": mut_wl, "rules": [border_rule]},
+            "primary_only": True,
+            "is_full_straight": False,
+        })
+
+    return active_wl, dynamic_wl, stages
+
+
+def try_alt_salted_fallback(alt_salted_hash, active_wl, args, start_time, use_cache, results_log):
+    raw_part = alt_salted_hash.split(":", 1)[0]
+    salted_modes = SALTED_FALLBACK_BY_LEN.get(len(raw_part), [])
+    if not salted_modes:
         return False
 
-    if re.match(r"^[1256aby]\d{0,2}\$", raw_target) or len(raw_target) < 8:
+    print(f"{C.MAGENTA}[>]{C.RESET} {C.BOLD}[Tuzlu Eslesme Modu] salt:hash ({alt_salted_hash.split(':', 1)[1]}){C.RESET}")
+
+    if not args.no_py_fast:
+        alt_info = analyze_hash_structure(alt_salted_hash)
+        py_hit = python_fast_precheck(alt_salted_hash, alt_info, salted_modes[:4], [active_wl], use_cache=use_cache)
+        if py_hit:
+            m_id, m_name, plain, stage_lbl = py_hit
+            elapsed = time.time() - start_time
+            print(f"\n{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM} ({elapsed:.3f} sn - Anlik Python Motoru){C.RESET}")
+            print(f"    {C.BOLD}Asama :{C.RESET} Tuzlu Eslesme ({stage_lbl})")
+            print(f"    {C.BOLD}Mod   :{C.RESET} {m_id} - {m_name}")
+            print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+            results_log.append({
+                "hash": alt_salted_hash, "mode_id": m_id, "mode_name": m_name,
+                "password": plain, "stage": f"Tuzlu Eslesme ({stage_lbl})", "elapsed_sec": round(elapsed, 3)
+            })
+            return True
+
+    hot_100k, _, _ = build_top_slice_wordlist(active_wl, limit=100000)
+    all_rule, _, _ = generate_mutation_rules("all")
+
+    for idx, (mode_id, name, category) in enumerate(salted_modes[:4], 1):
+        print(f"  {C.DIM}[{idx}/4]{C.RESET} Deneniyor: {C.BLUE}[{mode_id}]{C.RESET} {name} {C.DIM}({category}){C.RESET}")
+        plain, from_cache, _, _ = try_crack(
+            alt_salted_hash,
+            mode_id,
+            {"type": "straight", "wordlist": active_wl, "rules": []},
+            force=args.force,
+            use_opt=(not args.no_opt),
+            check_cache=use_cache,
+        )
+        if plain is not None:
+            elapsed = time.time() - start_time
+            source_note = " (Potfile onbellegi)" if from_cache else f" ({elapsed:.2f} sn)"
+            print(f"\n{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM}{source_note}{C.RESET}")
+            print(f"    {C.BOLD}Asama :{C.RESET} Tuzlu Eslesme (salt:hash)")
+            print(f"    {C.BOLD}Mod   :{C.RESET} {mode_id} - {name}")
+            print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+            results_log.append({
+                "hash": alt_salted_hash, "mode_id": mode_id, "mode_name": name,
+                "password": plain, "stage": "Tuzlu Eslesme (salt:hash)", "elapsed_sec": round(elapsed, 3)
+            })
+            return True
+
+    if hot_100k:
+        for mode_id, name, category in salted_modes[:2]:
+            plain, _, _, _ = try_crack(
+                alt_salted_hash,
+                mode_id,
+                {"type": "straight", "wordlist": hot_100k, "rules": [all_rule]},
+                force=args.force,
+                use_opt=(not args.no_opt),
+                check_cache=False,
+            )
+            if plain is not None:
+                elapsed = time.time() - start_time
+                print(f"\n{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM} ({elapsed:.2f} sn){C.RESET}")
+                print(f"    {C.BOLD}Asama :{C.RESET} Tuzlu Eslesme + Hot-100K Mutasyon")
+                print(f"    {C.BOLD}Mod   :{C.RESET} {mode_id} - {name}")
+                print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+                results_log.append({
+                    "hash": alt_salted_hash, "mode_id": mode_id, "mode_name": name,
+                    "password": plain, "stage": "Tuzlu Eslesme + Hot-100K Mutasyon", "elapsed_sec": round(elapsed, 3)
+                })
+                return True
+
+    return False
+
+
+def process_single_task(task, default_wordlist, args, results_log):
+    hash_value = task["hash"]
+    alt_salted = task["alt_salted"]
+    extract_note = task["note"]
+    context_text = task["context"]
+    username = task.get("username")
+
+    if re.match(r"^[1256aby]\d{0,2}\$", hash_value) or len(hash_value) < 8:
         print(f"{C.YELLOW}[uyari]{C.RESET} Hash icindeki '$' karakterleri terminal tarafindan silinmis olabilir.")
         print(f"        Cift tirnak (\") yerine tek tirnak (') kullanin: hasher '<hash>'\n")
 
-    hash_value, extract_note = extract_hash_input(raw_target)
+    cues = analyze_context_cues(context_text)
     info = analyze_hash_structure(hash_value)
 
+    if args.mode is not None:
+        modes = [(args.mode, MODE_NAME_BY_ID.get(args.mode, "Manuel Secilen Mod"), "Custom")]
+    else:
+        limit = 0 if args.all_modes else args.max_modes
+        modes = identify_hash(
+            hash_value, info, max_modes=limit,
+            preferred_modes=cues["preferred_modes"],
+            hard_lock=cues["hard_lock_mode"] and (not args.all_modes),
+            use_all_modes=args.all_modes,
+        )
+
+    valid_pref = filter_compatible_modes(cues["preferred_modes"], hash_value, info)
+    if valid_pref:
+        if len(valid_pref) == 1:
+            cues["summary"].insert(0, f"Algoritma onceligi: {valid_pref[0][1]} (-m {valid_pref[0][0]})")
+        else:
+            all_names = ", ".join(f"{m[1]} ({m[0]})" for m in valid_pref)
+            cues["summary"].insert(0, f"Algoritma siralamasi: {all_names}")
+
+    if context_text:
+        print(f"{C.MAGENTA}[*]{C.RESET} Baglam   : {C.BOLD}{context_text}{C.RESET}")
+    for s_line in cues["summary"]:
+        print(f"{C.MAGENTA}[+]{C.RESET} Algilanan: {C.YELLOW}{s_line}{C.RESET}")
     if extract_note:
         print(f"{C.CYAN}[*]{C.RESET} Ayiklama : {C.YELLOW}{extract_note}{C.RESET}")
 
     print(f"{C.CYAN}[*]{C.RESET} Hash     : {C.BOLD}{hash_value}{C.RESET}")
     print(f"{C.CYAN}[*]{C.RESET} Uzunluk  : {info['raw_len']} karakter ({'Hex' if info['is_hex'] else 'Karma/ASCII'})")
 
+    stype = info.get("salt_type")
     if info["salted"]:
-        if info["salt_type"] == "hash:salt":
+        if stype == "hash:salt":
             print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}Salted (hash:salt | Ham: {info['raw_len']} karakter, Salt: {info['salt_len']} karakter){C.RESET}")
+        elif stype == "jwt":
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}JWT Token (HS256/HS384/HS512 Imza Dogrulama){C.RESET}")
+        elif stype in ("netntlmv1", "netntlmv2"):
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}Active Directory Challenge/Response ({stype.upper()}){C.RESET}")
+        elif stype == "ldap_ssha":
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}LDAP Salted SHA1 ({{SSHA}}){C.RESET}")
         else:
             print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}Salted (Kendinden Saltli / Modular Crypt){C.RESET}")
     else:
-        print(f"{C.CYAN}[*]{C.RESET} Yapi     : Ham (Saltsiz)")
-
-    if args.mode is not None:
-        modes = [(args.mode, "Manuel Secilen Mod", "Custom")]
-    else:
-        modes = identify_hash(hash_value, info)
+        if stype == "mysql5":
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}MySQL 4.1/5 Double-SHA1 (*<40-hex>){C.RESET}")
+        elif stype == "ldap_sha":
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : {C.YELLOW}LDAP Base64 SHA1 ({{SHA}}){C.RESET}")
+        else:
+            print(f"{C.CYAN}[*]{C.RESET} Yapi     : Ham (Saltsiz)")
 
     if args.identify_only:
         print(f"\n{C.BOLD}[*] Olasi Hash Formatlari / Modlari ({len(modes)} adet):{C.RESET}")
         for m_id, name, cat in modes:
-            print(f"  {C.GREEN}[{m_id:>5}]{C.RESET} {name:<28} {C.DIM}({cat}){C.RESET}")
+            print(f"  {C.GREEN}[{m_id:>5}]{C.RESET} {name:<32} {C.DIM}({cat}){C.RESET}")
         print()
         return True
 
-    print(f"{C.CYAN}[*]{C.RESET} Wordlist : {wordlist}")
-    if args.rule_path:
-        print(f"{C.CYAN}[*]{C.RESET} Rule     : {args.rule_path}")
-    print(f"{C.CYAN}[*]{C.RESET} Modlar   : {len(modes)} olasi mod oncelik sirasina gore deneniyor...")
-    if sys.stdin.isatty():
-        print(f"{C.DIM}    (Tarama sirasinda ilerleme yuzdesini gormek icin Enter'a basin){C.RESET}\n")
-    else:
-        print()
+    primary_modes = modes if args.all_modes else modes[:1]
+    primary_mode_id = modes[0][0]
+    use_cache = not args.no_cache
 
-    start_time = time.time()
-
-    for idx, (mode_id, name, category) in enumerate(modes, 1):
-        print(f"  {C.DIM}[{idx}/{len(modes)}]{C.RESET} Deneniyor: {C.BLUE}[{mode_id}]{C.RESET} {name} {C.DIM}({category}){C.RESET}")
-        plain, from_cache, fatal_err = try_crack(
-            hash_value, mode_id, wordlist,
-            rule_path=args.rule_path, force=args.force, use_opt=(not args.no_opt)
+    temp_files = []
+    try:
+        active_wl, dynamic_wl, stages = build_smart_plan_for_task(
+            args, default_wordlist, cues, primary_mode_id, temp_files
         )
 
-        if fatal_err:
-            print(f"\n{C.RED}[!] HASHCAT CALISMA HATASI:{C.RESET}\n{fatal_err}\n")
-            if "No devices" in fatal_err or "OpenCL" in fatal_err:
-                print(f"{C.YELLOW}[ipucu]{C.RESET} OpenCL/GPU surucusu eksik olabilir. '--force' parametresiyle CPU zorlamayi deneyin:")
-                print(f"        hasher --force '{hash_value}'")
-            return False
+        secondary_slice = None
+        if len(modes) > 1 and active_wl and not args.deep:
+            secondary_slice, _, _ = build_top_slice_wordlist(active_wl, limit=1000000)
 
-        if plain is not None:
-            elapsed = time.time() - start_time
-            source_note = " (Potfile onbellegi)" if from_cache else f" ({elapsed:.2f} sn)"
-            print(f"\n{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM}{source_note}{C.RESET}")
-            print(f"    {C.BOLD}Mod   :{C.RESET} {mode_id} - {name}")
-            print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{plain}{C.RESET}\n")
-            return True
+        if active_wl:
+            print(f"{C.CYAN}[*]{C.RESET} Wordlist : {active_wl}")
+        if len(modes) == 1:
+            print(f"{C.CYAN}[*]{C.RESET} Mod      : [{modes[0][0]}] {modes[0][1]}")
+        else:
+            print(f"{C.CYAN}[*]{C.RESET} Modlar   : {len(modes)} aday mod (birincil: [{modes[0][0]}] {modes[0][1]})")
+        if sys.stdin.isatty():
+            print(f"{C.DIM}    (Tarama sirasinda ilerleme yuzdesini gormek icin Enter'a basin){C.RESET}\n")
+        else:
+            print()
 
-    elapsed = time.time() - start_time
-    print(f"\n{C.RED}[-]{C.RESET} Eslesme bulunamadi ({elapsed:.2f} sn).")
-    if not args.rule_path:
-        print(f"    {C.DIM}Ipucu: Varyasyonlari denemek icin '-r' (rule) parametresini kullanabilirsiniz.{C.RESET}\n")
-    return False
+        start_time = time.time()
+
+        # 0. Potfile onbellegi (0-ms)
+        if use_cache and os.path.isfile(POTFILE):
+            for m_id, m_name, _ in modes:
+                fmt_h = format_hash_for_mode(hash_value, m_id)
+                plain = lookup_potfile_fast(fmt_h, POTFILE)
+                if plain is not None:
+                    print(f"{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM} (Potfile onbellegi){C.RESET}")
+                    print(f"    {C.BOLD}Mod   :{C.RESET} {m_id} - {m_name}")
+                    print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+                    results_log.append({
+                        "hash": hash_value, "mode_id": m_id, "mode_name": m_name,
+                        "password": plain, "stage": "Potfile Onbellegi", "elapsed_sec": 0.0
+                    })
+                    return True
+
+        # 1A. Genel Anlik Python Mask Motoru (?d/?l/?u/?h/?s + parcali maskeler + 4-5 hane genel PIN + NTLM)
+        if not args.no_py_fast and not args.increment:
+            if args.mask:
+                fast_masks = [args.mask]
+            elif cues["generic_pin"]:
+                fast_masks = ["?d?d?d?d", "?d?d?d?d?d"]
+            else:
+                fast_masks = cues["masks"]
+
+            if fast_masks:
+                mask_hit = python_fast_mask_precheck(hash_value, info, primary_modes, fast_masks, use_cache=use_cache)
+                if mask_hit:
+                    m_id, m_name, plain, used_mask = mask_hit
+                    elapsed = time.time() - start_time
+                    print(f"{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM} ({elapsed:.3f} sn - Anlik Python Mask Motoru){C.RESET}")
+                    print(f"    {C.BOLD}Asama :{C.RESET} Hizli Mask On-Tarama ({used_mask})")
+                    print(f"    {C.BOLD}Mod   :{C.RESET} {m_id} - {m_name}")
+                    print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+                    results_log.append({
+                        "hash": hash_value, "mode_id": m_id, "mode_name": m_name,
+                        "password": plain, "stage": f"Hizli Mask On-Tarama ({used_mask})", "elapsed_sec": round(elapsed, 3)
+                    })
+                    return True
+
+        # 1B. Bos Parola + Kullanici Turevleri + RAM Onbellekli Top-25K + Kurumsal Cekirdekler
+        can_use_py_fast = (
+            not args.no_py_fast
+            and not args.mask
+            and not args.combine
+            and not args.hybrid
+            and not args.hybrid_pre
+            and not args.mutate
+            and not args.resolved_rules
+        )
+        if can_use_py_fast:
+            py_wls = [dynamic_wl, active_wl] if dynamic_wl else [active_wl]
+            py_hit = python_fast_precheck(
+                hash_value, info, modes, py_wls,
+                use_cache=use_cache,
+                mutation_priority=cues["mutation_priority"],
+                username=username,
+            )
+            if py_hit:
+                m_id, m_name, plain, stage_lbl = py_hit
+                elapsed = time.time() - start_time
+                print(f"{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM} ({elapsed:.3f} sn - Anlik Python Motoru){C.RESET}")
+                print(f"    {C.BOLD}Asama :{C.RESET} {stage_lbl}")
+                print(f"    {C.BOLD}Mod   :{C.RESET} {m_id} - {m_name}")
+                print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+                results_log.append({
+                    "hash": hash_value, "mode_id": m_id, "mode_name": m_name,
+                    "password": plain, "stage": stage_lbl, "elapsed_sec": round(elapsed, 3)
+                })
+                return True
+
+        if alt_salted and cues["prefer_salted"] and active_wl:
+            if try_alt_salted_fallback(alt_salted, active_wl, args, start_time, use_cache, results_log):
+                return True
+
+        # 2. Tam Hashcat GPU/CPU Saldiri Asamalari
+        for stage_idx, stage in enumerate(stages, 1):
+            stage_name = stage["name"]
+            attack_spec = stage["spec"]
+            target_modes = primary_modes if stage["primary_only"] else modes
+
+            if len(stages) > 1:
+                print(f"{C.MAGENTA}[>]{C.RESET} {C.BOLD}[Asama {stage_idx}/{len(stages)}] {stage_name}{C.RESET}")
+
+            all_invalid_format = True
+            for idx, (mode_id, name, category) in enumerate(target_modes, 1):
+                wl_override = None
+                slice_note = ""
+                if stage.get("is_full_straight") and idx > 1 and secondary_slice:
+                    wl_override = secondary_slice
+                    slice_note = f" {C.DIM}[Top-1M]{C.RESET}"
+
+                print(f"  {C.DIM}[{idx}/{len(target_modes)}]{C.RESET} Deneniyor: {C.BLUE}[{mode_id}]{C.RESET} {name} {C.DIM}({category}){C.RESET}{slice_note}")
+                plain, from_cache, fatal_err, fmt_invalid = try_crack(
+                    hash_value,
+                    mode_id,
+                    attack_spec,
+                    force=args.force,
+                    use_opt=(not args.no_opt),
+                    check_cache=(stage_idx == 1 and use_cache),
+                    wordlist_override=wl_override,
+                )
+
+                if not fmt_invalid:
+                    all_invalid_format = False
+
+                if fatal_err:
+                    print(f"\n{C.RED}[!] HASHCAT CALISMA HATASI:{C.RESET}\n{fatal_err}\n")
+                    if "No devices" in fatal_err or "OpenCL" in fatal_err:
+                        print(f"{C.YELLOW}[ipucu]{C.RESET} OpenCL/GPU surucusu eksik olabilir. '--force' ile CPU zorlamayi deneyin.")
+                    return False
+
+                if plain is not None:
+                    elapsed = time.time() - start_time
+                    source_note = " (Potfile onbellegi)" if from_cache else f" ({elapsed:.2f} sn)"
+                    print(f"\n{C.GREEN}{C.BOLD}[+] HASH KIRILDI!{C.RESET}{C.DIM}{source_note}{C.RESET}")
+                    if len(stages) > 1 and not from_cache:
+                        print(f"    {C.BOLD}Asama :{C.RESET} {stage_name}")
+                    print(f"    {C.BOLD}Mod   :{C.RESET} {mode_id} - {name}")
+                    print(f"    {C.BOLD}Sifre :{C.RESET} {C.GREEN}{C.BOLD}{format_plain_display(plain)}{C.RESET}\n")
+                    results_log.append({
+                        "hash": hash_value, "mode_id": mode_id, "mode_name": name,
+                        "password": plain, "stage": stage_name, "elapsed_sec": round(elapsed, 3)
+                    })
+                    return True
+
+            if all_invalid_format and len(target_modes) == 1:
+                elapsed = time.time() - start_time
+                print(f"\n{C.YELLOW}[uyari]{C.RESET} Hashcat bu satirin formatini/uzunlugunu [{target_modes[0][0]}] modu icin gecersiz saydi ({elapsed:.2f} sn).")
+                print(f"        {C.DIM}Hash metninin kesilmediginden veya sentetik olmadigindan emin olun.{C.RESET}\n")
+                return False
+
+        if alt_salted and (not cues["prefer_salted"]) and active_wl:
+            if try_alt_salted_fallback(alt_salted, active_wl, args, start_time, use_cache, results_log):
+                return True
+
+        elapsed = time.time() - start_time
+        print(f"\n{C.RED}[-]{C.RESET} Tum asamalar denendi, eslesme bulunamadi ({elapsed:.2f} sn).")
+        print(f"    {C.DIM}Ipucu: Soru kutusundaki aciklama metnini de hash ile birlikte yapistirmayi veya farkli bir wordlist (-w) vermeyi deneyin.{C.RESET}\n")
+        return False
+
+    finally:
+        for tf in temp_files:
+            if tf and os.path.exists(tf):
+                try:
+                    os.unlink(tf)
+                except OSError:
+                    pass
+
+
+def read_interactive_paste():
+    print(f"{C.CYAN}[*]{C.RESET} Soru/Advice ve hash metnini yapistirin (Bitirmek icin bos satirda {C.BOLD}Ctrl+D{C.RESET} veya iki kez {C.BOLD}Enter{C.RESET}):")
+    lines = []
+    empty_streak = 0
+    while True:
+        try:
+            line = input()
+        except EOFError:
+            break
+        if line.strip() == "":
+            empty_streak += 1
+            if empty_streak >= 2 and lines:
+                break
+        else:
+            empty_streak = 0
+            lines.append(line)
+    print()
+    return "\n".join(lines)
+
+
+def write_exports(args, results_log):
+    if not results_log:
+        return
+    if args.output:
+        out_dir = os.path.dirname(os.path.abspath(args.output))
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(args.output, "w", encoding="utf-8") as f:
+            for r in results_log:
+                f.write(f"{r['hash']}:{r['password']}\n")
+        print(f"{C.GREEN}[+]{C.RESET} Kirilan {len(results_log)} sonuc kaydedildi: {C.BOLD}{args.output}{C.RESET}")
+
+    if args.json_out:
+        json_dir = os.path.dirname(os.path.abspath(args.json_out))
+        if json_dir:
+            os.makedirs(json_dir, exist_ok=True)
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump(results_log, f, indent=2, ensure_ascii=False)
+        print(f"{C.GREEN}[+]{C.RESET} JSON raporu olusturuldu: {C.BOLD}{args.json_out}{C.RESET}")
 
 
 def main():
     parser = argparse.ArgumentParser(
         prog="hasher",
-        description="Otomatik hash tanima ve kirma araci (hashcat tabanli)",
+        description="hasher v11.0 - Kurumsal formatlar, JSON/CSV/Markdown ayiklayici ve anlik Python cekirdekli hash kirma araci",
         formatter_class=argparse.RawTextHelpFormatter,
         epilog=(
             "Ornek kullanimlar:\n"
-            "  hasher 5f4dcc3b5aa765d61d8327deb882cf99\n"
-            "  hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme\n"
-            "  hasher 'root:$6$xyz...:19000:0:99999:7:::'\n"
-            "  hasher --format e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme\n"
-            "  hasher --set-wordlist ~/wordlists/seclists.txt\n"
-            "  hasher -r 5f4dcc3b5aa765d61d8327deb882cf99\n"
-            "  hasher -f hash_listesi.txt\n"
+            "  hasher -p                                         # Cok satirli soru+ipucu+hash yapistirma modu\n"
+            "  hasher 5f4dcc3b5aa765d61d8327deb882cf99           # Tek basina hash (milisaniyelik on-tarama + GPU)\n"
+            "  hasher -f dump.txt -o kirilanlar.txt --json r.json# Toplu dosya kir ve sonuclari disari aktar\n"
+            "  hasher <hash> --seed 'david guettapan'            # Ozel isimden zincirli mutasyonlu sozluk\n"
+            "  hasher <hash> --scrape https://site.com           # Web'den kelime kaziyip kir\n"
+            "  hasher <hash> --mask '2026-?d?d-?d?d'             # Parcali veya tam mask saldirisi (-a 3)\n"
             "  hasher --history"
         )
     )
-    parser.add_argument("target", nargs="?", help="Kirilacak hash, shadow satiri veya dosya yolu")
-    parser.add_argument("wordlist_pos", nargs="?", help="Opsiyonel wordlist adi veya yolu")
-    parser.add_argument("-w", "--wordlist", help="Tek seferlik kullanilacak wordlist dosyasi")
-    parser.add_argument("--set-wordlist", metavar="YOL", help="Varsayilan wordlist dosyasini kalici olarak degistir")
-    parser.add_argument("-m", "--mode", type=int, help="Hashcat mod numarasini manuel zorla (orn: 0, 160, 1000, 3200)")
-    parser.add_argument("-r", "--rules", nargs="?", const="auto", help="Rule dosyasi kullan (bos birakilirsa best64.rule arar)")
-    parser.add_argument("-i", "--identify-only", "--format", dest="identify_only", action="store_true", help="Kirmadan sadece hash formatini ve modlarini goster")
-    parser.add_argument("-f", "--file", action="store_true", help="Hedefi toplu hash dosyasi olarak oku")
-    parser.add_argument("--no-opt", action="store_true", help="Hashcat -O (Optimized Kernel) hizlandirmasini kapat")
-    parser.add_argument("--force", action="store_true", help="Hashcat uyarilarini yoksay (--force)")
-    parser.add_argument("--history", action="store_true", help="Daha once kirilan hash gecmisini goster")
-    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("inputs", nargs="*", help="Hash, soru+hash metni, dosya yolu veya opsiyonel wordlist")
+
+    wl_group = parser.add_argument_group("Wordlist ve Dinamik Sozluk Kaynaklari")
+    wl_group.add_argument("-w", "--wordlist", help="Tek seferlik kullanilacak wordlist dosyasi")
+    wl_group.add_argument("--set-wordlist", metavar="YOL", help="Varsayilan wordlist dosyasini kalici degistir")
+    wl_group.add_argument("--seed", metavar="KELIMELER", help="Verilen isim/kelimelerden dinamik sozluk uret")
+    wl_group.add_argument("--scrape", metavar="URL", help="Web sayfasindan kelimeleri kaziyip sozluk olustur")
+    wl_group.add_argument("--min-len", type=int, default=4, help="--scrape icin minimum kelime uzunlugu (varsayilan: 4)")
+
+    atk_group = parser.add_argument_group("Saldiri Modlari ve Mutasyonlar")
+    atk_group.add_argument("-p", "--paste", action="store_true", help="Interaktif yapistirma modu (soru + ipucu + hash bloklari icin)")
+    atk_group.add_argument("--fast", action="store_true", help="Otopilot mutasyonlarini kapat, sadece duz wordlist dene")
+    atk_group.add_argument("--deep", action="store_true", help="Tum 14M+ liste uzerinde derin mutasyon ve tam ikincil mod taramasi yap")
+    atk_group.add_argument("-M", "--mutate", nargs="?", const="all", metavar="TURLER",
+                           help="Sadece belirli mutasyonlari calistir: all, case, reverse, repeat, leet, chained, border, strip")
+    atk_group.add_argument("-r", "--rules", action="append", metavar="RULE",
+                           help="Harici Hashcat rule dosyasi (birden fazla kez verilebilir; 'auto' = best64.rule)")
+    atk_group.add_argument("--mask", metavar="MASK", help="Mask/Brute-force saldirisi (-a 3), orn: '2026-?d?d-?d?d'")
+    atk_group.add_argument("--hybrid", metavar="MASK", help="Hybrid Wordlist+Mask (-a 6), orn: '?d?d?s'")
+    atk_group.add_argument("--hybrid-pre", metavar="MASK", help="Hybrid Mask+Wordlist (-a 7), orn: '?d?d'")
+    atk_group.add_argument("--increment", action="store_true", help="Mask/Hybrid modlarda artan uzunluk kullan")
+    atk_group.add_argument("--inc-min", type=int, help="--increment baslangic uzunlugu")
+    atk_group.add_argument("--inc-max", type=int, help="--increment bitis uzunlugu")
+    atk_group.add_argument("--combine", metavar="WORDLIST2", help="Ikinci wordlist ile Combinator saldirisi (-a 1)")
+    atk_group.add_argument("--sep", metavar="AYIRICI", help="--combine modunda iki kelime arasina eklenecek karakter")
+
+    sys_group = parser.add_argument_group("Hash Tanima, Cikti ve Sistem Ayarlari")
+    sys_group.add_argument("-m", "--mode", type=int, help="Hashcat mod numarasini manuel zorla")
+    sys_group.add_argument("-i", "--identify-only", "--format", dest="identify_only", action="store_true",
+                           help="Kirmadan sadece olasi hash formatlarini goster")
+    sys_group.add_argument("--max-modes", type=int, default=5, help="1. asamada denenecek maksimum mod sayisi (varsayilan: 5)")
+    sys_group.add_argument("--all-modes", action="store_true", help="Algoritma kilidini ac ve tum modlarda agir tarama yap")
+    sys_group.add_argument("-f", "--file", action="store_true", help="Hedefi soru/hash iceren dosya olarak oku")
+    sys_group.add_argument("-o", "--output", metavar="DOSYA", help="Kirilan hash:sifre sonuclarini dosyaya yaz")
+    sys_group.add_argument("--json", dest="json_out", metavar="DOSYA", help="Detayli kirma raporunu JSON olarak kaydet")
+    sys_group.add_argument("--no-py-fast", action="store_true", help="Anlik Python on-taramasini kapat, dogrudan Hashcat kullan")
+    sys_group.add_argument("--no-cache", action="store_true", help="Potfile onbellegini tamamen devre disi birak ve soguk tarama yap")
+    sys_group.add_argument("--no-opt", action="store_true", help="Hashcat -O (Optimized Kernel) hizlandirmasini kapat")
+    sys_group.add_argument("--force", action="store_true", help="Hashcat uyarilarini yoksay (--force)")
+    sys_group.add_argument("--history", action="store_true", help="Daha once kirilan hash gecmisini goster")
+    sys_group.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
 
     args = parser.parse_args()
 
@@ -632,35 +3354,61 @@ def main():
         show_history()
         sys.exit(0)
 
-    if not args.target:
+    raw_payload = ""
+    pos_wordlist = None
+
+    if args.paste:
+        raw_payload = read_interactive_paste()
+    elif not sys.stdin.isatty() and not args.inputs:
+        raw_payload = sys.stdin.read()
+    elif args.inputs:
+        if len(args.inputs) == 1 and (args.file or os.path.isfile(args.inputs[0])):
+            target_file = args.inputs[0]
+            if not os.path.isfile(target_file):
+                fail(f"Dosya bulunamadi: {target_file}")
+            with open(target_file, "r", encoding="utf-8", errors="replace") as f:
+                raw_payload = f.read()
+        else:
+            items = list(args.inputs)
+            if len(items) >= 2 and not args.wordlist:
+                possible_wl = find_wordlist_on_disk(items[-1])
+                if possible_wl and not is_single_hash_token(items[-1]):
+                    pos_wordlist = possible_wl
+                    items.pop()
+            raw_payload = "\n".join(items)
+    else:
         parser.print_help()
         sys.exit(1)
 
     check_hashcat()
-    args.rule_path = resolve_rule(args.rules)
+    args.resolved_rules = resolve_rules(args.rules)
 
-    wordlist = None
-    if not args.identify_only:
-        wordlist = resolve_wordlist(args.wordlist or args.wordlist_pos)
+    default_wordlist = None
+    if not args.identify_only and not args.mask:
+        default_wordlist = pos_wordlist or resolve_wordlist(args.wordlist)
 
-    if args.file or os.path.isfile(args.target):
-        if not os.path.isfile(args.target):
-            fail(f"Hash dosyasi bulunamadi: {args.target}")
-        with open(args.target, "r", encoding="utf-8", errors="replace") as f:
-            hashes = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+    tasks = parse_smart_payload(raw_payload)
+    if not tasks:
+        fail("Girilen metin icinde gecerli bir hash tespit edilemedi.")
 
-        print(f"{C.BOLD}[*] Toplu mod: {len(hashes)} hash islenecek.{C.RESET}\n")
-        cracked_count = 0
-        for h in hashes:
-            print("-" * 55)
-            if process_single_hash(h, wordlist, args):
-                cracked_count += 1
-        print("=" * 55)
-        print(f"{C.BOLD}Tamamlandi:{C.RESET} {cracked_count}/{len(hashes)} hash kirildi.")
-        sys.exit(0 if cracked_count > 0 else 1)
+    if len(tasks) > 1:
+        print(f"{C.BOLD}[*] Akilli Toplu Mod: {len(tasks)} soru/hash blogu tespit edildi.{C.RESET}\n")
 
-    success = process_single_hash(args.target, wordlist, args)
-    sys.exit(0 if success else 1)
+    results_log = []
+    cracked_count = 0
+    for idx, task in enumerate(tasks, 1):
+        if len(tasks) > 1:
+            print("=" * 60)
+            print(f"{C.BOLD}[Gorev {idx}/{len(tasks)}]{C.RESET}")
+        if process_single_task(task, default_wordlist, args, results_log):
+            cracked_count += 1
+
+    if len(tasks) > 1:
+        print("=" * 60)
+        print(f"{C.BOLD}Tamamlandi:{C.RESET} {cracked_count}/{len(tasks)} hash kirildi.")
+
+    write_exports(args, results_log)
+    sys.exit(0 if cracked_count > 0 else 1)
 
 
 if __name__ == "__main__":
