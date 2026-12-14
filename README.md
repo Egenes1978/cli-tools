@@ -13,7 +13,7 @@ A lightweight collection of modular Bash functions and CLI utilities built to st
     cd cli-tools
     chmod +x install.sh
     ./install.sh
-    source ~/.bashrc
+    exec $SHELL
 
 ## Tools
 
