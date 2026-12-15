@@ -38,22 +38,30 @@ up 3                  # Move up 3 directories
 up cli-tools          # Jump directly to the 'cli-tools' ancestor directory
 ```
 
-### `hasher` (`v11.0.0`)
-Smart hash identification, context-aware extraction, and multi-stage cracking tool combining an **instant in-memory Python pre-scan engine** with **`hashcat` (`-O -w 3`)** GPU/CPU acceleration. Press `Enter` during any Hashcat stage to view live completion percentage, speed, and ETA.
+### `hasher` (`v13.1.0`)
+Smart hash identification, zero-flag autopilot extraction, and multi-stage cracking tool combining an **instant in-memory Python pre-scan engine** (with 16-thread GIL-free PBKDF2 and RFC-1320 MD4/NTLM) with **hardware-aware `hashcat` (`-O -w 3 -D 2`)** GPU/CPU acceleration. Press `Enter` during any Hashcat stage to view live completion percentage, speed, and ETA.
 
 #### Key Capabilities
-- **Instant Python Pre-Scan Engine:** Cracks common hashes, empty passwords, username-derived passwords (`jdoe` -> `Jdoe2026!`), small/partial masks (`<= 200K`), and context-hinted mutations in milliseconds before spawning Hashcat.
-- **Enterprise & CTF Format Support:** Raw hex (`MD5`, `MD4`, `NTLM`, `SHA1`, `SHA2-224/256/384/512`, `SHA3`, `BLAKE2`, `Keccak`, `RIPEMD-160`, `Whirlpool`), double hashes (`md5(md5)`, `sha1(sha1)`), salted (`hash:salt`, `salt:hash`, HMAC), **Kerberoast TGS-REP (`-m 13100`)**, **AS-REP Roast (`-m 18200`)**, **NetNTLMv1/v2 (`-m 5500/5600`)**, **JWT (`-m 16500`)**, **MySQL 4.1/5 (`-m 300`)**, **Django PBKDF2-SHA256 (`-m 10000`)**, **Apache `.htpasswd` APR1 (`-m 1600`)**, **LDAP `{SHA}`/`{SSHA}` (`-m 101/111`)**, and Linux modular crypt (`$1$`, `$5$`, `$6$`, `$2y$`, `$P$`).
-- **Smart Input Extractor:** Automatically extracts hashes from `/etc/shadow`, Windows SAM dumps, `.htpasswd`, `user:hash:salt`, **JSON**, **CSV**, **Markdown** (`hash`, **hash**), `0x`-prefixed hex, Base64-encoded digests, and multi-block CTF prompts.
-- **Context-Aware Autopilot:** Reads surrounding prompt text to prioritize algorithms, detect PIN/phone masks, scrape embedded URLs, build seed wordlists from quoted names, and trigger targeted mutations (`reverse`, `repeat`, `leet`, `case`, `border`, `combinator`).
+- **Instant Python Pre-Scan & 16-Thread PBKDF2 Engine:** Cracks empty passwords, built-in CTF pools, username/domain derivatives (`jdoe@corp.io` -> `Corp2026!`), small/partial masks (`<= 200K`), Django PBKDF2-SHA256 (`-m 10000`, 16-thread OpenSSL), and top wordlist tiers in milliseconds before spawning Hashcat.
+- **Hardware-Aware GPU/CPU Engine & Tiered KDF Slicing:** Auto-detects discrete GPUs (`-D 2` priority with automatic CPU fallback) and slices slow KDF modes (`bcrypt`, `sha512crypt`, `PBKDF2`, `md5crypt`) into `Top-10K` -> `Top-100K` -> full wordlist tiers while sweeping multi-mode candidates across `Top-1M` first.
+- **Zero-Flag Positional Autopilot & Auto Rule Packs:** Automatically classifies positional masks (`2026-?d?d-?d?d`), `.rule` files (`best64.rule`), target URLs, and keyword seeds without extra flags; `hasher --setup` downloads and manages 5 standard rule packs (~131K rules) in `~/.hasher/rules`.
+- **Enterprise & CTF Format Support:** Raw hex (`MD5`, `MD4`, `NTLM`, `SHA1`, `SHA2-224/256/384/512`, `SHA3`, `BLAKE2`, `Keccak`, `RIPEMD-160`, `Whirlpool`), double hashes (`md5(md5)`, `sha1(sha1)`), salted (`hash:salt`, `salt:hash`, HMAC), **Kerberoast TGS-REP (`-m 13100`)**, **AS-REP Roast (`-m 18200`)**, **NetNTLMv1/v2 (`-m 5500/5600`)**, **JWT (`-m 16500`)**, **MySQL 4.1/5 (`-m 300`)**, **Django PBKDF2-SHA256 (`-m 10000`)**, **Apache `.htpasswd` APR1 (`-m 1600`)**, **LDAP `{SHA}`/`{SSHA}` (`-m 101/111`)**, and Linux modular crypt (`$1$`, `$5$`, `$6$`, `$2a$`/`$2b$`/`$2y$`, `$P$`).
+- **Smart Input Extractor:** Automatically extracts hashes from `/etc/shadow`, Windows SAM dumps, `.htpasswd`, `user:hash:salt`, **JSON**, **CSV**, **Markdown**, URL-encoded strings, `0x`-prefixed hex, Base64-encoded digests, and multi-block CTF prompts.
 
 #### Usage Examples
 
 ```bash
-# Basic & Smart Extraction
+# Initial Setup & Diagnostics
+hasher --setup                                                # Download standard rule packs & verify GPU/OpenCL
+hasher --doctor                                               # Inspect GPU/CPU devices, PBKDF2 threads & rules
+
+# Basic, Smart Extraction & Zero-Flag Autopilot
 hasher 5f4dcc3b5aa765d61d8327deb882cf99                       # Auto-detect and crack raw hash
 hasher e5d8870e5bdd26602cab8dbe07a942c8669e56d6:tryhackme     # Crack salted hash (hash:salt)
 hasher 'root:$6$xyz...:19000:0:99999:7:::'                    # Extract and crack from /etc/shadow
+hasher <hash> '2026-?d?d-?d?d'                                # Zero-flag partial/full mask attack (-a 3)
+hasher <hash> best64.rule                                     # Zero-flag external rule attack
+hasher <hash> https://target.example                          # Zero-flag webpage scrape + crack
 hasher -p                                                     # Interactive paste mode (prompt + hints + hashes)
 cat dump.txt | hasher                                         # Pipe stdin (SAM, JSON, CSV, or mixed blocks)
 
@@ -62,17 +70,12 @@ hasher -f hashes.txt -o cracked.txt --json report.json        # Batch crack and 
 hasher --format e5d8870e5bdd26602cab8dbe07a942c8669e56d6      # Inspect format and candidate modes only
 hasher --history                                              # View previously cracked hashes
 
-# Targeted Attacks (Mask, Hybrid, Combinator, Mutations, Dynamic Wordlists)
-hasher --mask '2026-?d?d-?d?d' <hash>                         # Partial/full mask attack (-a 3)
+# Explicit Targeted Attacks & Configuration
 hasher --mask '?d?d?d?d?d?d' --increment --inc-min 4 <hash>   # Incremental brute-force (4-6 digits)
 hasher --hybrid '?d?d?s' <hash>                               # Hybrid wordlist + mask (-a 6)
 hasher --combine second.txt --sep '-' <hash>                  # Combinator attack with separator (-a 1)
 hasher -M leet,chained <hash>                                 # Built-in CTF mutation matrix
-hasher -r auto <hash>                                         # Apply Hashcat best64.rule
 hasher --seed 'john doe' <hash>                               # Generate permutations from target keywords
-hasher --scrape https://target.example <hash>                 # Build wordlist by scraping a webpage
-
-# Configuration
 hasher --set-wordlist ~/wordlists/rockyou.txt                 # Persistently set default wordlist
 ```
 
@@ -87,7 +90,7 @@ hasher --set-wordlist ~/wordlists/rockyou.txt                 # Persistently set
 | | `--min-len N` | Minimum word length for `--scrape` (default: `4`) |
 | **Attack Modes** | `-p, --paste` | Interactive multi-line paste mode for prompt + hash blocks |
 | | `--fast` | Disable autopilot mutations; run a straight wordlist pass only |
-| | `--deep` | Run full-wordlist mutations and deep secondary mode scans |
+| | `--deep` | Run full-wordlist mutations and heavy rule packs (`d3ad0ne`, `OneRuleToRuleThemAll`) |
 | | `-M, --mutate [TYPES]` | Run specific mutations: `all`, `case`, `reverse`, `repeat`, `leet`, `chained`, `border`, `strip` |
 | | `-r, --rules RULE` | External Hashcat rule file (repeatable; `auto` = `best64.rule`) |
 | | `--mask MASK` | Mask/brute-force attack (`-a 3`) |
@@ -102,7 +105,11 @@ hasher --set-wordlist ~/wordlists/rockyou.txt                 # Persistently set
 | | `-f, --file` | Read hashes/context blocks from a file |
 | | `-o, --output FILE` | Write cracked `hash:password` pairs to a file |
 | | `--json FILE` | Export detailed cracking results to JSON |
-| **Runtime & Cache** | `--no-py-fast` | Bypass instant Python pre-scan engine; use Hashcat directly |
+| **Runtime & Diagnostics** | `--setup` | Download standard rule packs (`~/.hasher/rules`) and run diagnostics |
+| | `--doctor` | Inspect Hashcat, GPU/OpenCL devices, PBKDF2 threads, and rule packs |
+| | `--list-rules` | List all available `.rule` files in `~/.hasher/rules` and system paths |
+| | `--cpu` | Force CPU execution even when a GPU is available |
+| | `--no-py-fast` | Bypass instant Python pre-scan engine; use Hashcat directly |
 | | `--no-cache` | Ignore potfile cache and perform a cold scan |
 | | `--no-opt` | Disable Hashcat `-O` (Optimized Kernel) |
 | | `--force` | Pass `--force` to Hashcat (ignore driver/OpenCL warnings) |
